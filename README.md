@@ -20,7 +20,7 @@ Your markdown vault as a constellation, inside [Hermes Desktop](https://hermes-a
 
 - **Graph.** Notes are nodes, wikilinks are edges, and each top-level folder gets its own colour. Scroll to zoom, drag to pan or move a note, click to open, Shift+click to pin. The filter box dims what does not match (`#tag` works too), the target button shows only the open note and its neighbours, and the legend hides whole folders.
 - **Nested folders.** Switch the layout to **Nested** and every folder becomes a region inside its parent, with its notes inside it. Click a folder's name to zoom in, press Escape to zoom out, and press **H** to hide a folder you do not want in the picture.
-- **File tree.** Create, rename, move, and trash notes. Renaming or moving a note updates the links that point to it.
+- **File tree.** Create, rename, move, and trash notes. Renaming or moving a note updates the links that point to it. Right-click a note or folder to **copy its vault-relative path** (or an `obsidian://` link for a note). A new note's name may include a folder path (`Ideas/Spark`) when that folder already exists.
 - **Editor.** Markdown with autosave, `[[` completion, Ctrl/⌘-click to follow a link, an Edit/Preview toggle, and a backlinks list. Drag the divider to give the graph or the editor the whole tab.
 - **Wikilinks.** `[[Note]]`, `[[Note#Heading]]` and `[[Note#^block]]` jump to the right place; Preview shows images and embedded notes.
 - **Safe saves.** If a note changes on disk while you have unsaved edits, Plexus asks whether to reload or overwrite instead of silently choosing.

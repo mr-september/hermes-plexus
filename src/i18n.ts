@@ -84,11 +84,16 @@ export const en = {
   tree: {
     changeVault: 'Change vault folder',
     collapse: 'Collapse file tree',
+    copyObsidian: 'Copy Obsidian link',
+    copyPath: 'Copy path',
+    copyFailed: 'Copy failed — the clipboard is unavailable.',
     deleteConfirm: 'Delete?',
     expand: 'Expand file tree',
     hideArchive: 'Hide skipped folders',
+    nestedNameHint: 'Name (Folder/Name also works)',
     newNote: 'New note',
     newNoteHere: 'New note here',
+    pathCopied: (text: string) => `Path copied: ${text}`,
     rescan: 'Rescan vault',
     showArchive: 'Show skipped folders',
     trash: 'Move to trash'

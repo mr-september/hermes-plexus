@@ -217,6 +217,23 @@ describe('file operations', () => {
     expect((await store.create('Concepts', 'Epsilon')).ok).toBe(false)
   })
 
+  it('accepts a nested new-note name only into a folder that exists, and says why otherwise', async () => {
+    await ready()
+
+    expect((await store.create('', 'Concepts/Zeta')).ok).toBe(true)
+    expect(disk.text('Concepts/Zeta.md')).toBe('# Zeta\n')
+    expect(store.get().active).toBe('Concepts/Zeta.md')
+
+    const missing = await store.create('', 'Fresh/New')
+
+    expect(missing.ok).toBe(false)
+    expect(!missing.ok && missing.error).toContain('Folder "Fresh" doesn\'t exist')
+
+    const empty = await store.create('', 'Bad//Name')
+
+    expect(empty.ok).toBe(false)
+  })
+
   it('deletes to the trash and drops the tab', async () => {
     await ready()
     store.open('Alpha.md')

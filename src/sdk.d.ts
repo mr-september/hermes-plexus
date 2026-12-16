@@ -68,9 +68,16 @@ declare module '@hermes/plugin-sdk' {
     ) => Promise<PluginFilesResult<{ mtimeMs: number; path: string; size: number }>>
   }
 
+  export interface PluginOs {
+    /** Write text to the system clipboard. Resolves false when unavailable. */
+    writeClipboard: (text: string) => Promise<boolean>
+  }
+
   export interface PluginContext {
     /** Absent on desktop builds that predate folder-scoped file access. */
     files?: PluginFiles
+    /** Absent on desktop builds that predate the OS helpers. */
+    os?: PluginOs
     i18n: {
       register: (bundles: Record<string, Record<string, unknown>>) => () => void
       t: (key: string, ...args: unknown[]) => string

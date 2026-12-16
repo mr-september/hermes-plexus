@@ -54,6 +54,12 @@ export const CSS = `
 .vc-collapse { position: absolute; right: 4px; top: 2.25rem; color: var(--vc-dim); }
 .vc-notice { flex: none; padding: 4px 8px; border-bottom: 1px solid var(--vc-line); text-align: left; width: 100%; }
 
+.vc-menu-backdrop { position: fixed; inset: 0; z-index: 40; }
+.vc-menu { position: fixed; z-index: 41; display: flex; flex-direction: column; min-width: 11rem; padding: 4px;
+  border: 1px solid var(--vc-line); border-radius: 6px; font-size: 0.75rem; color: var(--vc-strong);
+  background: var(--ui-bg-elevated, Canvas); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35); }
+.vc-menu button { display: block; text-align: left; padding: 4px 8px; white-space: nowrap; }
+
 .vc-main { flex: 1; min-width: 0; min-height: 0; display: grid; }
 .vc-graph-wrap { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .vc-graph { position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }

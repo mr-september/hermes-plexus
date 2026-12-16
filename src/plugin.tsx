@@ -49,6 +49,9 @@ const plugin: HermesPlugin = {
 
     const fs = vaultFsFrom(ctx.files)
 
+    /** Clipboard through the app's bridge; false on builds without `ctx.os`. */
+    const copyText = async (text: string): Promise<boolean> => (await ctx.os?.writeClipboard(text)) ?? false
+
     const prefs = new PrefsStore(ctx.storage)
     let store: null | VaultStore = null
     let close: (() => void) | null = null
@@ -73,7 +76,7 @@ const plugin: HermesPlugin = {
 
           close = null
         },
-        render: () => <VaultWorkspace fs={fs} prefs={prefs} store={current} />,
+        render: () => <VaultWorkspace copyText={copyText} fs={fs} prefs={prefs} store={current} />,
         title: ctx.i18n.t('vault.title')
       })
 

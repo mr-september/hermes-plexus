@@ -61,11 +61,18 @@ function visibleItems(dir: Dir, expanded: ReadonlySet<string>, depth = 0): Item[
 }
 
 type Editing = { dir: string; kind: 'new' } | { kind: 'rename'; rel: string }
+type Menu = { kind: 'dir' | 'file'; rel: string; x: number; y: number }
+
+/** The `obsidian://open` link for a note; Obsidian names a vault by its folder name. */
+export const obsidianLink = (vaultName: string, rel: string): string =>
+  `obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(rel.replace(/\.md$/i, ''))}`
 
 export interface FileTreeProps {
   activeRel: null | string
   expanded: ReadonlySet<string>
   notes: readonly VaultNote[]
+  /** Put text on the system clipboard; resolves false when the host can't. */
+  onCopyText: (text: string) => void
   onChangeVault: () => void
   onCreate: (dirRel: string, name: string) => Promise<Result>
   onDelete: (rel: string) => Promise<Result>
@@ -92,6 +99,7 @@ export function FileTree(props: FileTreeProps) {
   const [editing, setEditing] = useState<Editing | null>(null)
   const [armed, setArmed] = useState<null | string>(null)
   const [error, setError] = useState<null | string>(null)
+  const [menu, setMenu] = useState<null | Menu>(null)
   const [dropKey, setDropKey] = useState<null | string>(null)
   const [focusKey, setFocusKey] = useState<null | string>(null)
   const rows = useRef(new Map<string, HTMLElement>())
@@ -175,7 +183,7 @@ export function FileTree(props: FileTreeProps) {
     event.preventDefault()
   }
 
-  const nameInput = (initial: string, depth: number) => (
+  const nameInput = (initial: string, depth: number, nested = false) => (
     <div className="vc-row" style={{ paddingLeft: depth * 12 + 4 }}>
       <input
         aria-label={t('tree.newNote')}
@@ -190,6 +198,7 @@ export function FileTree(props: FileTreeProps) {
             setEditing(null)
           }
         }}
+        placeholder={nested ? t('tree.nestedNameHint') : undefined}
         style={{ flex: 1 }}
         type="text"
       />
@@ -221,6 +230,23 @@ export function FileTree(props: FileTreeProps) {
     onDrop: (event: React.DragEvent) => void drop(event, destDir)
   })
 
+  // Right-click on a row shows Plexus's own menu here instead of the app's generic one,
+  // whose verbs (e.g. New session) do nothing visible over a plugin tab.
+  const rowMenu = (kind: 'dir' | 'file', rel: string) => ({
+    onContextMenu: (event: React.MouseEvent) => {
+      event.preventDefault()
+      setMenu({ kind, rel, x: event.clientX, y: event.clientY })
+    }
+  })
+
+  const menuItems = (at: Menu): { label: string; text: string }[] =>
+    at.kind === 'file'
+      ? [
+          { label: t('tree.copyPath'), text: at.rel },
+          { label: t('tree.copyObsidian'), text: obsidianLink(rootLabel(props.root), at.rel) }
+        ]
+      : [{ label: t('tree.copyPath'), text: `${at.rel}/` }]
+
   const renderDir = (dir: Dir, depth: number): React.ReactNode[] => {
     const out: React.ReactNode[] = []
 
@@ -239,6 +265,7 @@ export function FileTree(props: FileTreeProps) {
           style={{ paddingLeft: depth * 12 + 4 }}
           tabIndex={(focusKey ?? items[0]?.key) === key ? 0 : -1}
           {...dropProps(key, child.rel)}
+          {...rowMenu('dir', child.rel)}
         >
           <button className="vc-grow" onClick={() => toggle(child.rel)} onFocus={() => setFocusKey(key)} tabIndex={-1} type="button">
             <Codicon name={isOpen ? 'chevron-down' : 'chevron-right'} size="0.75rem" />
@@ -263,7 +290,7 @@ export function FileTree(props: FileTreeProps) {
 
       if (isOpen) {
         if (editing?.kind === 'new' && editing.dir === child.rel) {
-          out.push(<div key={`n:${child.rel}`}>{nameInput('', depth + 1)}</div>)
+          out.push(<div key={`n:${child.rel}`}>{nameInput('', depth + 1, true)}</div>)
         }
 
         out.push(...renderDir(child, depth + 1))
@@ -295,6 +322,7 @@ export function FileTree(props: FileTreeProps) {
           role="treeitem"
           style={{ paddingLeft: depth * 12 + 4 }}
           tabIndex={(focusKey ?? items[0]?.key) === key ? 0 : -1}
+          {...rowMenu('file', note.rel)}
         >
           <button className="vc-grow" onClick={() => onOpen(note.rel)} onFocus={() => setFocusKey(key)} tabIndex={-1} type="button">
             <Codicon name="markdown" size="0.8rem" />
@@ -393,9 +421,45 @@ export function FileTree(props: FileTreeProps) {
         role="tree"
         {...dropProps('root-body', '')}
       >
-        {editing?.kind === 'new' && editing.dir === '' && nameInput('', 0)}
+        {editing?.kind === 'new' && editing.dir === '' && nameInput('', 0, true)}
         {renderDir(tree, 0)}
       </div>
+      {menu && (
+        <>
+          <div
+            className="vc-menu-backdrop"
+            onClick={() => setMenu(null)}
+            onContextMenu={event => {
+              event.preventDefault()
+              setMenu(null)
+            }}
+          />
+          <div
+            className="vc-menu"
+            onKeyDown={event => event.key === 'Escape' && setMenu(null)}
+            role="menu"
+            style={{
+              left: Math.max(0, Math.min(menu.x, window.innerWidth - 160)),
+              top: Math.max(0, Math.min(menu.y, window.innerHeight - 90))
+            }}
+          >
+            {menuItems(menu).map(item => (
+              <button
+                autoFocus
+                key={item.label}
+                onClick={() => {
+                  setMenu(null)
+                  props.onCopyText(item.text)
+                }}
+                role="menuitem"
+                type="button"
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   )
 }

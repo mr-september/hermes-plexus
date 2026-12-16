@@ -606,11 +606,16 @@ var en = {
   tree: {
     changeVault: "Change vault folder",
     collapse: "Collapse file tree",
+    copyObsidian: "Copy Obsidian link",
+    copyPath: "Copy path",
+    copyFailed: "Copy failed \u2014 the clipboard is unavailable.",
     deleteConfirm: "Delete?",
     expand: "Expand file tree",
     hideArchive: "Hide skipped folders",
+    nestedNameHint: "Name (Folder/Name also works)",
     newNote: "New note",
     newNoteHere: "New note here",
+    pathCopied: (text) => `Path copied: ${text}`,
     rescan: "Rescan vault",
     showArchive: "Show skipped folders",
     trash: "Move to trash"
@@ -805,12 +810,26 @@ async function writeNote(fs, path, text, base2) {
     return fail(error);
   }
 }
+var noteParts = (name2) => {
+  const clean = name2.trim().replace(/\.md$/i, "");
+  const parts = clean.split("/");
+  return clean && parts.every(isValidNoteName) ? parts : null;
+};
+var FOLDER_MISSING = (path) => `Folder "${path}" doesn't exist. Plexus can't create folders yet \u2014 the app's file API has no folder creation (hermes-agent#155824).`;
 async function createNote(fs, dir, name2, body) {
-  if (!isValidNoteName(name2)) {
+  const parts = noteParts(name2);
+  if (!parts) {
     return fail(BAD_NAME);
   }
-  const clean = name2.trim().replace(/\.md$/i, "");
-  const path = joinPath(dir, `${clean}.md`);
+  let parent = dir;
+  for (const part of parts.slice(0, -1)) {
+    parent = joinPath(parent, part);
+  }
+  if (parts.length > 1 && (await fs.readDir(parent)).error) {
+    return fail(FOLDER_MISSING(parts.slice(0, -1).join("/")));
+  }
+  const clean = parts[parts.length - 1];
+  const path = joinPath(parent, `${clean}.md`);
   try {
     if ((await readNote(fs, path)).ok) {
       return fail(`"${clean}" already exists`);
@@ -1621,6 +1640,12 @@ var CSS = `
 .vc-collapse { position: absolute; right: 4px; top: 2.25rem; color: var(--vc-dim); }
 .vc-notice { flex: none; padding: 4px 8px; border-bottom: 1px solid var(--vc-line); text-align: left; width: 100%; }
 
+.vc-menu-backdrop { position: fixed; inset: 0; z-index: 40; }
+.vc-menu { position: fixed; z-index: 41; display: flex; flex-direction: column; min-width: 11rem; padding: 4px;
+  border: 1px solid var(--vc-line); border-radius: 6px; font-size: 0.75rem; color: var(--vc-strong);
+  background: var(--ui-bg-elevated, Canvas); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35); }
+.vc-menu button { display: block; text-align: left; padding: 4px 8px; white-space: nowrap; }
+
 .vc-main { flex: 1; min-width: 0; min-height: 0; display: grid; }
 .vc-graph-wrap { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .vc-graph { position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
@@ -1743,7 +1768,7 @@ import { Codicon as Codicon4, usePluginI18n as usePluginI18n7 } from "@hermes/pl
 // src/file-tree.tsx
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Codicon, usePluginI18n as usePluginI18n2 } from "@hermes/plugin-sdk";
-import { jsx as jsx2, jsxs as jsxs2 } from "react/jsx-runtime";
+import { Fragment, jsx as jsx2, jsxs as jsxs2 } from "react/jsx-runtime";
 function buildTree(notes) {
   const root = { dirs: /* @__PURE__ */ new Map(), files: [], rel: "" };
   for (const note of notes) {
@@ -1772,6 +1797,7 @@ function visibleItems(dir, expanded, depth = 0) {
   }
   return items;
 }
+var obsidianLink = (vaultName, rel) => `obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(rel.replace(/\.md$/i, ""))}`;
 var rootLabel = (root) => root.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || root;
 function FileTree(props) {
   const { activeRel, expanded, notes, onExpandedChange, onOpen } = props;
@@ -1781,6 +1807,7 @@ function FileTree(props) {
   const [editing, setEditing] = useState(null);
   const [armed, setArmed] = useState(null);
   const [error, setError] = useState(null);
+  const [menu, setMenu] = useState(null);
   const [dropKey, setDropKey] = useState(null);
   const [focusKey, setFocusKey] = useState(null);
   const rows = useRef(/* @__PURE__ */ new Map());
@@ -1842,7 +1869,7 @@ function FileTree(props) {
     }
     event.preventDefault();
   };
-  const nameInput = (initial, depth) => /* @__PURE__ */ jsx2("div", { className: "vc-row", style: { paddingLeft: depth * 12 + 4 }, children: /* @__PURE__ */ jsx2(
+  const nameInput = (initial, depth, nested = false) => /* @__PURE__ */ jsx2("div", { className: "vc-row", style: { paddingLeft: depth * 12 + 4 }, children: /* @__PURE__ */ jsx2(
     "input",
     {
       "aria-label": t2("tree.newNote"),
@@ -1857,6 +1884,7 @@ function FileTree(props) {
           setEditing(null);
         }
       },
+      placeholder: nested ? t2("tree.nestedNameHint") : void 0,
       style: { flex: 1 },
       type: "text"
     }
@@ -1881,6 +1909,16 @@ function FileTree(props) {
     },
     onDrop: (event) => void drop(event, destDir)
   });
+  const rowMenu = (kind, rel) => ({
+    onContextMenu: (event) => {
+      event.preventDefault();
+      setMenu({ kind, rel, x: event.clientX, y: event.clientY });
+    }
+  });
+  const menuItems = (at) => at.kind === "file" ? [
+    { label: t2("tree.copyPath"), text: at.rel },
+    { label: t2("tree.copyObsidian"), text: obsidianLink(rootLabel(props.root), at.rel) }
+  ] : [{ label: t2("tree.copyPath"), text: `${at.rel}/` }];
   const renderDir = (dir, depth) => {
     const out = [];
     for (const [name2, child] of [...dir.dirs.entries()].sort(([a3], [b]) => a3.localeCompare(b))) {
@@ -1898,6 +1936,7 @@ function FileTree(props) {
             style: { paddingLeft: depth * 12 + 4 },
             tabIndex: (focusKey ?? items[0]?.key) === key ? 0 : -1,
             ...dropProps(key, child.rel),
+            ...rowMenu("dir", child.rel),
             children: [
               /* @__PURE__ */ jsxs2("button", { className: "vc-grow", onClick: () => toggle(child.rel), onFocus: () => setFocusKey(key), tabIndex: -1, type: "button", children: [
                 /* @__PURE__ */ jsx2(Codicon, { name: isOpen ? "chevron-down" : "chevron-right", size: "0.75rem" }),
@@ -1924,7 +1963,7 @@ function FileTree(props) {
       );
       if (isOpen) {
         if (editing?.kind === "new" && editing.dir === child.rel) {
-          out.push(/* @__PURE__ */ jsx2("div", { children: nameInput("", depth + 1) }, `n:${child.rel}`));
+          out.push(/* @__PURE__ */ jsx2("div", { children: nameInput("", depth + 1, true) }, `n:${child.rel}`));
         }
         out.push(...renderDir(child, depth + 1));
       }
@@ -1952,6 +1991,7 @@ function FileTree(props) {
             role: "treeitem",
             style: { paddingLeft: depth * 12 + 4 },
             tabIndex: (focusKey ?? items[0]?.key) === key ? 0 : -1,
+            ...rowMenu("file", note.rel),
             children: [
               /* @__PURE__ */ jsxs2("button", { className: "vc-grow", onClick: () => onOpen(note.rel), onFocus: () => setFocusKey(key), tabIndex: -1, type: "button", children: [
                 /* @__PURE__ */ jsx2(Codicon, { name: "markdown", size: "0.8rem" }),
@@ -2035,16 +2075,55 @@ function FileTree(props) {
         role: "tree",
         ...dropProps("root-body", ""),
         children: [
-          editing?.kind === "new" && editing.dir === "" && nameInput("", 0),
+          editing?.kind === "new" && editing.dir === "" && nameInput("", 0, true),
           renderDir(tree, 0)
         ]
       }
-    )
+    ),
+    menu && /* @__PURE__ */ jsxs2(Fragment, { children: [
+      /* @__PURE__ */ jsx2(
+        "div",
+        {
+          className: "vc-menu-backdrop",
+          onClick: () => setMenu(null),
+          onContextMenu: (event) => {
+            event.preventDefault();
+            setMenu(null);
+          }
+        }
+      ),
+      /* @__PURE__ */ jsx2(
+        "div",
+        {
+          className: "vc-menu",
+          onKeyDown: (event) => event.key === "Escape" && setMenu(null),
+          role: "menu",
+          style: {
+            left: Math.max(0, Math.min(menu.x, window.innerWidth - 160)),
+            top: Math.max(0, Math.min(menu.y, window.innerHeight - 90))
+          },
+          children: menuItems(menu).map((item) => /* @__PURE__ */ jsx2(
+            "button",
+            {
+              autoFocus: true,
+              onClick: () => {
+                setMenu(null);
+                props.onCopyText(item.text);
+              },
+              role: "menuitem",
+              type: "button",
+              children: item.label
+            },
+            item.label
+          ))
+        }
+      )
+    ] })
   ] });
 }
 
 // src/graph-view.tsx
-import { Fragment, useEffect as useEffect3, useMemo as useMemo3, useRef as useRef3, useState as useState2 } from "react";
+import { Fragment as Fragment2, useEffect as useEffect3, useMemo as useMemo3, useRef as useRef3, useState as useState2 } from "react";
 import { Codicon as Codicon2, usePluginI18n as usePluginI18n4 } from "@hermes/plugin-sdk";
 
 // src/camera.ts
@@ -4549,7 +4628,7 @@ function GraphView(props) {
       )
     ] }),
     nested && geometry.root !== null && /* @__PURE__ */ jsxs4("nav", { "aria-label": t2("graph.pathLabel"), className: "vc-crumbs", children: [
-      crumbs.map((crumb, index2) => /* @__PURE__ */ jsxs4(Fragment, { children: [
+      crumbs.map((crumb, index2) => /* @__PURE__ */ jsxs4(Fragment2, { children: [
         index2 > 0 && /* @__PURE__ */ jsx4("span", { "aria-hidden": true, children: "/" }),
         /* @__PURE__ */ jsx4("button", { onClick: () => frame2(crumb.id), type: "button", children: crumb.label })
       ] }, crumb.id ?? "")),
@@ -23377,7 +23456,7 @@ function EmbeddedNote({
 }
 
 // src/note-pane.tsx
-import { Fragment as Fragment2, jsx as jsx7, jsxs as jsxs6 } from "react/jsx-runtime";
+import { Fragment as Fragment3, jsx as jsx7, jsxs as jsxs6 } from "react/jsx-runtime";
 function NotePane(props) {
   const { active, notes } = props;
   const t2 = usePluginI18n6(PLUGIN_ID);
@@ -23401,7 +23480,7 @@ function NotePane(props) {
       item.draft !== item.base && /* @__PURE__ */ jsx7("span", { "aria-label": t2("note.unsaved"), className: "vc-unsaved" }),
       /* @__PURE__ */ jsx7("button", { "aria-label": t2("common.close"), onClick: () => props.onClose(item.rel), title: t2("common.close"), type: "button", children: /* @__PURE__ */ jsx7(Codicon3, { name: "close", size: "0.75rem" }) })
     ] }, item.rel)) }),
-    note ? /* @__PURE__ */ jsxs6(Fragment2, { children: [
+    note ? /* @__PURE__ */ jsxs6(Fragment3, { children: [
       /* @__PURE__ */ jsxs6("div", { className: "vc-subbar", children: [
         /* @__PURE__ */ jsx7("span", { className: "vc-path", children: note.rel }),
         /* @__PURE__ */ jsx7("span", { "aria-live": "polite", children: status(note) }),
@@ -23446,7 +23525,7 @@ function NotePane(props) {
 }
 
 // src/workspace.tsx
-import { Fragment as Fragment3, jsx as jsx8, jsxs as jsxs7 } from "react/jsx-runtime";
+import { Fragment as Fragment4, jsx as jsx8, jsxs as jsxs7 } from "react/jsx-runtime";
 var FULL_RESCAN_LIMIT = 1500;
 var STEP = 0.05;
 var LAYOUTS = [
@@ -23456,7 +23535,7 @@ var LAYOUTS = [
 ];
 var LABEL_NEXT = { always: "never", auto: "always", never: "auto" };
 var LABEL_NAMES = { always: "settings.labelsAlways", auto: "settings.labelsAuto", never: "settings.labelsNever" };
-function VaultWorkspace({ fs, prefs: prefsStore, store }) {
+function VaultWorkspace({ copyText, fs, prefs: prefsStore, store }) {
   const t2 = usePluginI18n7(PLUGIN_ID);
   const state = useSyncExternalStore2(store.subscribe, store.get);
   const prefs = useSyncExternalStore2(prefsStore.subscribe, prefsStore.get);
@@ -23574,6 +23653,11 @@ function VaultWorkspace({ fs, prefs: prefsStore, store }) {
         expanded,
         notes,
         onChangeVault: () => void pickVault(),
+        onCopyText: (text) => {
+          void Promise.resolve(copyText?.(text) ?? false).then(
+            (ok) => store.notify(ok ? "info" : "error", ok ? t2("tree.pathCopied", text) : t2("tree.copyFailed"))
+          );
+        },
         onCreate: (dir, name2) => store.create(dir, name2),
         onDelete: (rel) => store.remove(rel),
         onExpandedChange: (next) => store.updateVault({ expanded: next }),
@@ -23757,7 +23841,7 @@ function VaultWorkspace({ fs, prefs: prefsStore, store }) {
                 state.status.loading && /* @__PURE__ */ jsx8("span", { className: "vc-dim", children: "\u2026" })
               ] })
             ] }),
-            hasNotes && /* @__PURE__ */ jsxs7(Fragment3, { children: [
+            hasNotes && /* @__PURE__ */ jsxs7(Fragment4, { children: [
               /* @__PURE__ */ jsx8(
                 "div",
                 {
@@ -23821,6 +23905,7 @@ var plugin = {
       return;
     }
     const fs = vaultFsFrom(ctx.files);
+    const copyText = async (text) => await ctx.os?.writeClipboard(text) ?? false;
     const prefs = new PrefsStore(ctx.storage);
     let store = null;
     let close = null;
@@ -23839,7 +23924,7 @@ var plugin = {
           }
           close = null;
         },
-        render: () => /* @__PURE__ */ jsx9(VaultWorkspace, { fs, prefs, store: current }),
+        render: () => /* @__PURE__ */ jsx9(VaultWorkspace, { copyText, fs, prefs, store: current }),
         title: ctx.i18n.t("vault.title")
       });
       return current;

@@ -148,14 +148,41 @@ export async function writeNote(fs: VaultFs, path: string, text: string, base: n
   }
 }
 
-/** Creates `<dir>/<name>.md`; refuses to overwrite an existing note. */
+/** A new note may name a path inside the vault; each part must be a valid name. */
+const noteParts = (name: string): null | string[] => {
+  const clean = name.trim().replace(/\.md$/i, '')
+  const parts = clean.split('/')
+
+  return clean && parts.every(isValidNoteName) ? parts : null
+}
+
+/** Why a nested new-note name failed: the folder it names doesn't exist, and nothing can make one. */
+export const FOLDER_MISSING = (path: string): string =>
+  `Folder "${path}" doesn't exist. Plexus can't create folders yet — the app's file API has no folder creation (hermes-agent#155824).`
+
+/**
+ * Creates `<dir>/<name>.md`; refuses to overwrite an existing note. `name` may nest
+ * (`"Folder/Note"`), but every folder it names must already exist — see FOLDER_MISSING.
+ */
 export async function createNote(fs: VaultFs, dir: string, name: string, body?: string): Promise<Result<{ path: string }>> {
-  if (!isValidNoteName(name)) {
+  const parts = noteParts(name)
+
+  if (!parts) {
     return fail(BAD_NAME)
   }
 
-  const clean = name.trim().replace(/\.md$/i, '')
-  const path = joinPath(dir, `${clean}.md`)
+  let parent = dir
+
+  for (const part of parts.slice(0, -1)) {
+    parent = joinPath(parent, part)
+  }
+
+  if (parts.length > 1 && (await fs.readDir(parent)).error) {
+    return fail(FOLDER_MISSING(parts.slice(0, -1).join('/')))
+  }
+
+  const clean = parts[parts.length - 1]
+  const path = joinPath(parent, `${clean}.md`)
 
   try {
     if ((await readNote(fs, path)).ok) {

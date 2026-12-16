@@ -26,6 +26,11 @@ export class FakeDisk {
     readDir: async dir => {
       this.readDirCalls.push(dir)
 
+      // Like the host, a folder that was never born is an error, not an empty list.
+      if (dir !== this.root && ![...this.files.keys(), ...this.images.keys()].some(path => path.startsWith(`${dir}\\`))) {
+        return { entries: [], error: 'ENOENT' }
+      }
+
       const prefix = `${dir}\\`
       const seen = new Map<string, boolean>()
 
@@ -71,6 +76,13 @@ export class FakeDisk {
     writeTextFile: async (path, content, options) => {
       if (options?.exclusive && this.files.has(path)) {
         throw new Error('That file already exists.')
+      }
+
+      // Like the host, `writeText` requires the parent folder to exist.
+      const parent = path.replace(/\\[^\\]+$/, '')
+
+      if (parent !== this.root && ![...this.files.keys(), ...this.images.keys()].some(p => p.startsWith(`${parent}\\`))) {
+        throw new Error('parent folder missing')
       }
 
       this.writes.push([path, content])

@@ -20,6 +20,8 @@ const FULL_RESCAN_LIMIT = 1500
 const STEP = 0.05
 
 export interface WorkspaceProps {
+  /** Clipboard door (`ctx.os.writeClipboard`); the copy actions fall back to a failure notice without it. */
+  copyText?: (text: string) => Promise<boolean>
   fs: VaultFs
   prefs: PrefsStore
   store: VaultStore
@@ -34,7 +36,7 @@ const LAYOUTS: { label: string; mode: ClusterMode; title: string }[] = [
 const LABEL_NEXT: Record<LabelMode, LabelMode> = { always: 'never', auto: 'always', never: 'auto' }
 const LABEL_NAMES: Record<LabelMode, string> = { always: 'settings.labelsAlways', auto: 'settings.labelsAuto', never: 'settings.labelsNever' }
 
-export function VaultWorkspace({ fs, prefs: prefsStore, store }: WorkspaceProps) {
+export function VaultWorkspace({ copyText, fs, prefs: prefsStore, store }: WorkspaceProps) {
   const t = usePluginI18n(PLUGIN_ID)
   const state = useSyncExternalStore(store.subscribe, store.get)
   const prefs = useSyncExternalStore(prefsStore.subscribe, prefsStore.get)
@@ -203,6 +205,11 @@ export function VaultWorkspace({ fs, prefs: prefsStore, store }: WorkspaceProps)
             expanded={expanded}
             notes={notes}
             onChangeVault={() => void pickVault()}
+            onCopyText={text => {
+              void Promise.resolve(copyText?.(text) ?? false).then(ok =>
+                store.notify(ok ? 'info' : 'error', ok ? t('tree.pathCopied', text) : t('tree.copyFailed'))
+              )
+            }}
             onCreate={(dir, name) => store.create(dir, name)}
             onDelete={rel => store.remove(rel)}
             onExpandedChange={next => store.updateVault({ expanded: next })}

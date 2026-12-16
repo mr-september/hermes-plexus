@@ -129,7 +129,7 @@ describe('VaultWorkspace', () => {
 
   it('keeps recovery controls beside the no-notes message, so stale hidden entries can still be cleared', async () => {
     await store.dispose()
-    disk = new FakeDisk('C:\v', {})
+    disk = new FakeDisk('C:\\v', {})
     store = new VaultStore(disk.bridge, prefs, (key, ...args) => `${key}:${args.join('|')}`)
     store.start()
     await waitFor(() => expect(store.get().status.loading).toBe(false))
@@ -203,6 +203,42 @@ describe('VaultWorkspace', () => {
 
     fireEvent.keyDown(divider, { key: 'ArrowLeft' })
     expect(prefs.get().noteFrac).toBeGreaterThan(0)
+  })
+
+  it('copies a vault-relative path, or an Obsidian link, from the row context menu', async () => {
+    const copied = vi.fn(async () => true)
+
+    render(<VaultWorkspace copyText={copied} fs={disk.bridge} prefs={prefs} store={store} />)
+    await screen.findByText('Alpha')
+
+    fireEvent.contextMenu(screen.getByText('Alpha'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy path' }))
+    expect(copied).toHaveBeenCalledWith('Alpha.md')
+    expect(await screen.findByText('Path copied: Alpha.md')).toBeTruthy()
+
+    fireEvent.contextMenu(screen.getByText('Alpha'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy Obsidian link' }))
+    expect(copied).toHaveBeenLastCalledWith('obsidian://open?vault=v&file=Alpha')
+  })
+
+  it('copies a folder path with a trailing slash', async () => {
+    const copied = vi.fn(async () => true)
+
+    render(<VaultWorkspace copyText={copied} fs={disk.bridge} prefs={prefs} store={store} />)
+    const tree = await screen.findByRole('tree')
+
+    fireEvent.contextMenu(within(tree).getByText('Concepts'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy path' }))
+    expect(copied).toHaveBeenCalledWith('Concepts/')
+  })
+
+  it('reports a copy failure when the clipboard door is missing', async () => {
+    mount()
+    await screen.findByText('Alpha')
+
+    fireEvent.contextMenu(screen.getByText('Alpha'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy path' }))
+    expect(await screen.findByText('Copy failed — the clipboard is unavailable.')).toBeTruthy()
   })
 
   it('renames through the tree and the open tab follows', async () => {
