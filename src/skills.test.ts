@@ -1,0 +1,216 @@
+import { describe, expect, it } from 'vitest'
+
+import { drawnEdges } from './edges'
+import { buildGraph, filterGraph, indexNote, matchesSearch, radiusOf } from './model'
+import {
+  buildViewGraph,
+  extractMdPaths,
+  indexSkills,
+  isExcludedSkillPath,
+  parseSkill,
+  relatedEdges,
+  type SkillDoc,
+  skillHues,
+  vaultRelOfPath
+} from './skills'
+
+const ROOT = 'C:\\Users\\x\\HermesMemory'
+
+const md = (frontmatter: string, body = ''): string => `---\n${frontmatter}\n---\n${body}`
+
+const doc = (name: string, frontmatter = '', body = '', category = 'research'): SkillDoc => ({
+  category,
+  dir: name,
+  text: md(`name: ${name}\n${frontmatter}`, body)
+})
+
+const vault = buildGraph([
+  indexNote('Projects/Job-Search/Job-Search.md', ''),
+  indexNote('Projects/Plan.md', '[[Job-Search]]'),
+  indexNote('Deep/er/Plan.md', ''),
+  indexNote('My Notes/A B.md', '')
+])
+
+describe('parseSkill', () => {
+  it('reads the flat fields', () => {
+    const skill = parseSkill(doc('a', 'description: Does A\ntags: [One, "#two"]\nrelated_skills: [b, c]'))
+
+    expect(skill).toMatchObject({
+      description: 'Does A',
+      id: 'skill:research/a',
+      name: 'a',
+      related: ['b', 'c'],
+      tags: ['one', 'two']
+    })
+  })
+
+  it('reads the metadata.hermes nested forms, and prefers a non-empty top-level value', () => {
+    const nested = 'metadata:\n  hermes:\n    tags:\n      - Deep\n    related_skills:\n      - b'
+
+    expect(parseSkill(doc('a', nested))).toMatchObject({ related: ['b'], tags: ['deep'] })
+    expect(parseSkill(doc('a', `related_skills: []\n${nested}`)).related).toEqual(['b'])
+    expect(parseSkill(doc('a', `related_skills: [c]\n${nested}`)).related).toEqual(['c'])
+  })
+
+  it('accepts a comma-separated string and a folded description', () => {
+    const skill = parseSkill(doc('a', 'related_skills: b, c\ndescription: >-\n  two\n  lines'))
+
+    expect(skill.related).toEqual(['b', 'c'])
+    expect(skill.description).toBe('two lines')
+  })
+
+  it('falls back to key: value lines on malformed YAML instead of throwing', () => {
+    const skill = parseSkill(doc('a', 'description: broken: "yaml\nrelated_skills: [b, c]\n  tags: x'))
+
+    expect(skill.name).toBe('a')
+    expect(skill.related).toEqual(['b', 'c'])
+    expect(skill.tags).toEqual(['x'])
+  })
+
+  it('copes with no frontmatter, a BOM, CRLF and odd value types', () => {
+    expect(parseSkill({ category: '', dir: 'bare', text: '# Bare' })).toMatchObject({ id: 'skill:general/bare', name: 'bare' })
+    expect(parseSkill({ category: 'c', dir: 'd', text: '\uFEFF---\r\nname: e\r\n---\r\nbody' }).name).toBe('e')
+    expect(parseSkill(doc('a', 'related_skills: {x: 1}\ntags: 5\nmetadata: text')).related).toEqual([])
+    expect(parseSkill({ category: 'c', dir: 'd', text: '---\n- just\n- a list\n---\n' }).name).toBe('d')
+  })
+
+  it('takes wikilinks from the body but not from code', () => {
+    const skill = parseSkill(doc('a', '', 'See [[Plan]] and [[Job-Search#Roles|roles]].\n```\n[[ -f x ]]\n```\n`[[nope]]`'))
+
+    expect(skill.links).toEqual(['Plan', 'Job-Search'])
+  })
+})
+
+describe('vault path references', () => {
+  it('finds Windows .md paths, in code too, with spaces and either slash', () => {
+    const text = [
+      'read `C:\\Users\\Larry\\HermesMemory\\Projects\\Job-Search\\Job-Search.md` first',
+      '"C:/Users/y/HermesMemory/My Notes/A B.md" § x',
+      'json: C:\\\\HermesMemory\\\\Projects\\\\Plan.md',
+      'https://example.com/readme.md and C:\\x\\file.mdx'
+    ].join('\n')
+
+    expect(extractMdPaths(text)).toEqual([
+      'C:/Users/Larry/HermesMemory/Projects/Job-Search/Job-Search.md',
+      'C:/Users/y/HermesMemory/My Notes/A B.md',
+      'C:/HermesMemory/Projects/Plan.md'
+    ])
+  })
+
+  it('takes the part after the vault folder name', () => {
+    expect(vaultRelOfPath('D:/other/hermesmemory/A/B.md', ROOT)).toBe('A/B.md')
+    expect(vaultRelOfPath('C:/elsewhere/A.md', ROOT)).toBeNull()
+  })
+})
+
+describe('relatedEdges', () => {
+  it('needs both ends, de-duplicates both directions, drops self-links and reports dangling names', () => {
+    const skills = indexSkills([
+      doc('a', 'related_skills: [b, b, a, ghost]'),
+      doc('b', 'related_skills: [a]'),
+      doc('c')
+    ])
+    const { dangling, edges } = relatedEdges(skills)
+
+    expect(edges).toEqual([{ kind: 'related', source: 'skill:research/a', target: 'skill:research/b' }])
+    expect([...dangling]).toEqual([['skill:research/a', ['ghost']]])
+  })
+
+  it('resolves a shared name to the first skill, and keeps one node per id', () => {
+    const skills = indexSkills([doc('a', '', '', 'x'), doc('a', '', '', 'y'), doc('a', '', '', 'x'), doc('b', 'related_skills: [a]')])
+
+    expect(skills.map(skill => skill.id)).toEqual(['skill:research/b', 'skill:x/a', 'skill:y/a'])
+    expect(relatedEdges(skills).edges[0]!.target).toBe('skill:x/a')
+  })
+})
+
+describe('buildViewGraph', () => {
+  const skills = indexSkills([
+    doc(
+      'a',
+      'tags: [jobs]\nrelated_skills: [b, ghost]',
+      '[[Plan]] [[Missing]] `C:\\Users\\x\\HermesMemory\\Projects\\Job-Search\\Job-Search.md` ' +
+        'C:\\Users\\x\\HermesMemory\\Projects\\Plan.md C:\\Users\\x\\HermesMemory\\Gone.md C:\\tmp\\other.md'
+    ),
+    doc('b'),
+    doc('lonely')
+  ])
+
+  it('leaves the vault graph itself in the notes view', () => {
+    expect(buildViewGraph(vault, skills, 'notes', ROOT)).toBe(vault)
+  })
+
+  it('draws only skills and their related edges in the skills view, unlinked ones included', () => {
+    const graph = buildViewGraph(vault, skills, 'skills', ROOT)
+
+    expect(graph.nodes.map(node => node.id)).toEqual(['skill:research/a', 'skill:research/b', 'skill:research/lonely'])
+    expect(graph.edges.map(edge => edge.kind)).toEqual(['related'])
+    expect(graph.nodes[2]!.degree).toBe(0)
+    expect(radiusOf(graph.nodes[2]!)).toBe(3)
+    expect(
+      filterGraph(graph, { hiddenFolders: new Set(), local: null, showOrphans: false }).nodes
+    ).toHaveLength(3)
+    expect(
+      filterGraph(graph, { hiddenFolders: new Set(), local: null, showOrphans: false, showSkillOrphans: false }).nodes
+    ).toHaveLength(2)
+  })
+
+  it('adds wikilink and path edges into the vault in the combined view, one per note', () => {
+    const graph = buildViewGraph(vault, skills, 'both', ROOT)
+    const fromA = graph.edges.filter(edge => edge.source === 'skill:research/a')
+
+    expect(fromA).toEqual([
+      { kind: 'related', source: 'skill:research/a', target: 'skill:research/b' },
+      // The bare name resolves to the shallowest note, as a vault wikilink would; the path to it adds no second edge.
+      { kind: 'link', source: 'skill:research/a', target: 'Projects/Plan.md' },
+      { kind: 'path', source: 'skill:research/a', target: 'Projects/Job-Search/Job-Search.md' }
+    ])
+    expect(graph.nodes.find(node => node.id === 'skill:research/a')).toMatchObject({
+      degree: 3,
+      unresolved: { links: ['Missing'], paths: ['C:/Users/x/HermesMemory/Gone.md'], related: ['ghost'] }
+    })
+    expect(graph.nodes.find(node => node.id === 'Projects/Plan.md')!.degree).toBe(2)
+    expect(vault.nodes.find(node => node.id === 'Projects/Plan.md')!.degree).toBe(1)
+    expect(graph.edges[0]).toEqual(vault.edges[0])
+  })
+
+  it('keeps a skill apart from a note of the same name', () => {
+    const notes = buildGraph([indexNote('research/a.md', '')])
+    const graph = buildViewGraph(notes, indexSkills([doc('a', '', '[[a]]')]), 'both', ROOT)
+    const ids = graph.nodes.map(node => node.id)
+
+    expect(ids).toEqual(['research/a.md', 'skill:research/a'])
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(graph.edges).toEqual([{ kind: 'link', source: 'skill:research/a', target: 'research/a.md' }])
+  })
+
+  it('searches skills by name, category and tag, not by the namespace', () => {
+    const [a] = buildViewGraph(vault, skills, 'skills', ROOT).nodes
+
+    expect(matchesSearch(a!, '#job')).toBe(true)
+    expect(matchesSearch(a!, 'research/')).toBe(true)
+    expect(matchesSearch(a!, 'skill')).toBe(false)
+  })
+
+  it('carries the edge kind through to drawing', () => {
+    const graph = buildViewGraph(vault, skills, 'both', ROOT)
+    const drawn = drawnEdges(new Map(graph.nodes.map(node => [node.id, node])), graph.edges)
+
+    expect(drawn.map(edge => edge.kind)).toEqual([undefined, 'related', 'link', 'path'])
+  })
+})
+
+describe('skill folders and colours', () => {
+  it('excludes archives and dependency trees, not the .hermes home', () => {
+    expect(isExcludedSkillPath('C:\\h\\skills\\.archive\\x')).toBe(true)
+    expect(isExcludedSkillPath('/h/skills/a/node_modules/b')).toBe(true)
+    expect(isExcludedSkillPath('/home/u/.hermes/skills/a/b')).toBe(false)
+  })
+
+  it('assigns category hues in sorted order and ignores vault folders', () => {
+    const hues = skillHues(['skill:b', 'Projects', 'skill:a'])
+
+    expect([...hues.keys()]).toEqual(['skill:a', 'skill:b'])
+    expect(hues.get('skill:a')).not.toBe(hues.get('skill:b'))
+  })
+})

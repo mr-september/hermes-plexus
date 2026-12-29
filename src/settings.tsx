@@ -28,6 +28,24 @@ export function VaultSettings({ fs, prefs: store }: { fs: VaultFs; prefs: PrefsS
         </button>
       </label>
       <label>
+        <span>{t('settings.skillsRoot')}</span>
+        <input placeholder={t('settings.skillsDefault')} readOnly type="text" value={prefs.skillsRoot} />
+        <button
+          className="vc-btn"
+          onClick={() => {
+            void chooseVaultFolder(fs).then(picked => picked && store.set({ skillsRoot: picked }))
+          }}
+          type="button"
+        >
+          {t('settings.chooseSkills')}
+        </button>
+        {prefs.skillsRoot && (
+          <button className="vc-btn" onClick={() => store.set({ skillsRoot: '' })} type="button">
+            {t('settings.resetSkills')}
+          </button>
+        )}
+      </label>
+      <label>
         <span>{t('settings.hiddenFolders')}</span>
         <input
           defaultValue={prefs.hiddenFolders.join(', ')}

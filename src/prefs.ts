@@ -6,6 +6,8 @@
 
 import type { PluginStorage } from '@hermes/plugin-sdk'
 
+import type { GraphViewMode } from './skills'
+
 export type ClusterMode = 'folder' | 'nested' | 'none'
 export type LabelMode = 'always' | 'auto' | 'never'
 
@@ -24,10 +26,16 @@ export interface Prefs {
   remoteImages: boolean
   showHidden: boolean
   showOrphans: boolean
+  /** Show unlinked skills in the skills and combined views. */
+  showSkillOrphans: boolean
+  /** A granted folder to read SKILL.md files from; '' reads the skills Hermes itself has. */
+  skillsRoot: string
   treeOpen: boolean
   /** The vault in use plus recently used ones, for the switcher. */
   vaultRoot: string
   vaults: string[]
+  /** What the graph draws: vault notes, skills, or both. */
+  view: GraphViewMode
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -40,9 +48,12 @@ export const DEFAULT_PREFS: Prefs = {
   remoteImages: false,
   showHidden: false,
   showOrphans: true,
+  showSkillOrphans: true,
+  skillsRoot: '',
   treeOpen: true,
   vaultRoot: '',
-  vaults: []
+  vaults: [],
+  view: 'notes'
 }
 
 /** What is remembered per vault. */

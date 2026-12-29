@@ -6,12 +6,12 @@ import { Codicon, usePluginI18n } from '@hermes/plugin-sdk'
 import { clampScale, frameDisc, type View, zoomLimits, zoomPath } from './camera'
 import { type DrawnEdge, drawnEdges } from './edges'
 import { adjacencyOf, hopTarget, nestedOffsets, occupiedRegions, seedNodes } from './graph-nodes'
-import { type Box, hsl, type LabelBox, paintEdges, paintNodes, paintNoteLabels, paintRegions, REGION_MIN_PX, type Scene } from './graph-paint'
+import { type Box, EDGE_DASH, hsl, type LabelBox, paintEdges, paintNodes, paintNoteLabels, paintRegions, REGION_MIN_PX, type Scene } from './graph-paint'
 import { HiddenControls } from './hidden-controls'
 import { coveringEntry, subtreeCount } from './hidden'
 import { PLUGIN_ID } from './i18n'
 import { clampToDisc, containAll, createSimulation, folderAnchors, type Offset, type SimLink, type SimNode } from './layout'
-import { folderHues, radiusOf, type VaultGraph } from './model'
+import { folderHues, type GraphNode, radiusOf, type VaultGraph } from './model'
 import type { ClusterMode, LabelMode } from './prefs'
 import {
   buildGeometry,
@@ -25,6 +25,7 @@ import {
   regionChain,
   regionOfDir
 } from './regions'
+import { SKILL_PREFIX, skillHues } from './skills'
 
 /** The camera "is in" a region once the region's on-screen radius reaches this fraction of the viewport's short side. */
 const CURRENT_FRACTION = 0.25
@@ -71,6 +72,28 @@ export interface GraphViewProps {
   touched: Record<string, number>
 }
 
+/** What a skill is and which of its references match nothing: the hover tooltip, and the notice on opening it. */
+export function skillSummary(node: GraphNode, t: (key: string, ...args: unknown[]) => string): string {
+  const { links = [], paths = [], related = [] } = node.unresolved ?? {}
+
+  return [
+    `${node.title} (${node.folder.slice(SKILL_PREFIX.length)})`,
+    node.description,
+    related.length ? t('skills.danglingRelated', related.join(', ')) : '',
+    links.length ? t('skills.unresolvedLinks', links.join(', ')) : '',
+    paths.length ? t('skills.unresolvedPaths', paths.join(', ')) : ''
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+/** A legend swatch for one edge style. */
+const EdgeSwatch = ({ dash }: { dash?: number[] }) => (
+  <svg aria-hidden height="6" width="24">
+    <line stroke="currentColor" strokeDasharray={dash?.join(' ')} strokeWidth="1.5" x1="0" x2="24" y1="3" y2="3" />
+  </svg>
+)
+
 export function GraphView(props: GraphViewProps) {
   const { cluster, graph, hiddenFolders, labels, legendFolders, onOpen, onToggleFolder, selected } = props
   const nested = cluster === 'nested'
@@ -99,6 +122,7 @@ export function GraphView(props: GraphViewProps) {
   /** The camera is exactly where the last framing put it (so a viewport resize re-frames instead of drifting). */
   const anchoredRef = useRef(false)
   const [pointer, setPointer] = useState(false)
+  const [skillTip, setSkillTip] = useState<string | undefined>(undefined)
   /** The region the camera is in (null = the whole map) and the region under the pointer, for the path display. */
   const [current, setCurrentState] = useState<null | string>(null)
   const currentRef = useRef<null | string>(null)
@@ -146,12 +170,19 @@ export function GraphView(props: GraphViewProps) {
 
   // Hues are spread evenly over the vault's whole folder list (not just what is shown), so a
   // folder keeps its colour while others are toggled off. With clustering off everything is one colour.
-  const hues = useMemo(() => folderHues(legendFolders), [legendFolders])
+  // Vault hues are spread over vault folders only, so showing skills does not recolour them.
+  const hues = useMemo(
+    () =>
+      new Map([...folderHues(legendFolders.filter(folder => !folder.startsWith(SKILL_PREFIX))), ...skillHues(legendFolders)]),
+    [legendFolders]
+  )
   const huesRef = useRef(hues)
 
   huesRef.current = hues
 
-  const colorOf = (folder: string): number => (cluster === 'none' ? 210 : (huesRef.current.get(folder) ?? 210))
+  // Skills are always coloured by category; notes are one colour with clustering off.
+  const colorOf = (folder: string): number =>
+    cluster === 'none' && !folder.startsWith(SKILL_PREFIX) ? 210 : (huesRef.current.get(folder) ?? 210)
 
   const limits = () => zoomLimits(nested ? geometryRef.current : null, sizeRef.current.w, sizeRef.current.h)
 
@@ -617,6 +648,7 @@ export function GraphView(props: GraphViewProps) {
       hoverRef.current = overId
       setHoveredRegion(regionId)
       setPointer(over !== null || label !== null)
+      setSkillTip(over?.kind === 'skill' ? skillSummary(over, t) : undefined)
 
       if (changed) {
         draw()
@@ -746,6 +778,13 @@ export function GraphView(props: GraphViewProps) {
     announce(still === null ? t('graph.announceShown', action.path) : t('graph.announceStill', action.path, still))
   }
 
+  const hasSkills = source.nodes.some(node => node.kind === 'skill')
+  const skillCount = graph.nodes.filter(node => node.kind === 'skill').length
+  const unresolvedCount = graph.nodes.reduce(
+    (sum, node) => sum + (node.unresolved ? node.unresolved.links.length + node.unresolved.paths.length + node.unresolved.related.length : 0),
+    0
+  )
+
   // Keyboard: arrows hop to the linked note nearest that direction, Enter opens, P pins, Escape goes up a folder.
   const onKeyDown = (event: React.KeyboardEvent<HTMLCanvasElement>) => {
     if (event.key === 'Escape') {
@@ -821,6 +860,7 @@ export function GraphView(props: GraphViewProps) {
           hoverRef.current = null
           setHoveredRegion(null)
           setPointer(false)
+          setSkillTip(undefined)
           draw()
         }}
         onPointerMove={onPointerMove}
@@ -829,7 +869,7 @@ export function GraphView(props: GraphViewProps) {
         ref={canvasRef}
         style={{ cursor: pointer ? 'pointer' : 'grab' }}
         tabIndex={0}
-        title={nested ? t('graph.nestedHelp') : undefined}
+        title={skillTip ?? (nested ? t('graph.nestedHelp') : undefined)}
       />
       <div className="vc-legend">
         {legendFolders.map(folder => (
@@ -841,8 +881,12 @@ export function GraphView(props: GraphViewProps) {
             title={t('graph.subtree', legendCounts.get(folder) ?? 0)}
             type="button"
           >
-            <span className="vc-dot" style={{ background: hsl(colorOf(folder), 58) }} />
-            {folder || t('graph.rootNotes')}
+            <span
+              className="vc-dot"
+              data-skill={folder.startsWith(SKILL_PREFIX) || undefined}
+              style={{ background: hsl(colorOf(folder), 58) }}
+            />
+            {folder.startsWith(SKILL_PREFIX) ? folder.slice(SKILL_PREFIX.length) : folder || t('graph.rootNotes')}
           </button>
         ))}
         <HiddenControls
@@ -853,6 +897,28 @@ export function GraphView(props: GraphViewProps) {
           onShow={props.onShowPath}
         />
       </div>
+      {hasSkills && (
+        <div aria-label={t('graph.key')} className="vc-key" role="group">
+          <span>
+            <span className="vc-dot" /> {t('graph.keyNote')}
+          </span>
+          <span>
+            <span className="vc-dot" data-skill /> {t('graph.keySkill')}
+          </span>
+          <span>
+            <EdgeSwatch /> {t('graph.keyWikilink')}
+          </span>
+          <span>
+            <EdgeSwatch dash={EDGE_DASH.related} /> related_skills
+          </span>
+          <span>
+            <EdgeSwatch dash={EDGE_DASH.link} /> {t('graph.keySkillLink')}
+          </span>
+          <span>
+            <EdgeSwatch dash={EDGE_DASH.path} /> {t('graph.keyPath')}
+          </span>
+        </div>
+      )}
       {nested && geometry.root !== null && (
         <nav aria-label={t('graph.pathLabel')} className="vc-crumbs">
           {crumbs.map((crumb, index) => (
@@ -883,7 +949,11 @@ export function GraphView(props: GraphViewProps) {
             <Codicon name="screen-full" size="0.8rem" /> {t('graph.fit')}
           </span>
         </button>
-        <span>{t('graph.stats', graph.nodes.length, graph.edges.length)}</span>
+        <span>
+          {hasSkills
+            ? t('graph.skillStats', skillCount, graph.nodes.length - skillCount, graph.edges.length, unresolvedCount)
+            : t('graph.stats', graph.nodes.length, graph.edges.length)}
+        </span>
       </div>
     </div>
   )

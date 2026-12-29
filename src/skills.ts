@@ -1,0 +1,334 @@
+/**
+ * Pure skill model: SKILL.md frontmatter, the three skill edge kinds and the graph each view draws.
+ * No DOM, no disk, no SDK — all unit-tested.
+ *
+ * The frontmatter schema follows upstream Hermes (`agent/learning_graph.py`): a field is read from the
+ * top level or from `metadata.hermes.<field>`, and declared `related_skills` is the structural
+ * skill-to-skill relation.
+ */
+
+import { load } from 'js-yaml'
+
+import {
+  extractWikilinks,
+  type GraphEdge,
+  type GraphNode,
+  linkResolver,
+  normalizeSlashes,
+  type VaultGraph
+} from './model'
+
+export type GraphViewMode = 'both' | 'notes' | 'skills'
+
+/** Namespace of skill node ids and of their category "folders". A vault path cannot contain `:` on Windows. */
+export const SKILL_PREFIX = 'skill:'
+
+/** Directories that hold no live skills (archives, backups, dependency trees). */
+export const EXCLUDED_SKILL_DIRS = ['.archive', '.curator_backups', '.hub', '.locks', 'node_modules', 'venv', 'site-packages', '__pycache__']
+
+export const isExcludedSkillPath = (path: string): boolean =>
+  normalizeSlashes(path)
+    .split('/')
+    .some(part => EXCLUDED_SKILL_DIRS.includes(part.toLowerCase()))
+
+/** One SKILL.md as a source found it. */
+export interface SkillDoc {
+  category: string
+  /** The skill's folder name, the fallback for `name`. */
+  dir: string
+  text: string
+}
+
+export interface SkillIndex {
+  category: string
+  description: string
+  id: string
+  /** Wikilink targets in the body. */
+  links: string[]
+  name: string
+  /** Absolute Windows `.md` paths anywhere in the body; those under the vault become edges. */
+  paths: string[]
+  /** Declared `related_skills`, as written. */
+  related: string[]
+  tags: string[]
+}
+
+type Fields = Record<string, unknown>
+
+const isRecord = (value: unknown): value is Fields => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const FRONTMATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/
+
+/** Frontmatter fields and body. YAML that does not parse falls back to `key: value` lines, as upstream does. */
+export function parseSkillFrontmatter(text: string): { body: string; fields: Fields } {
+  const clean = text.replace(/^\uFEFF/, '')
+  const match = FRONTMATTER.exec(clean)
+
+  if (!match) {
+    return { body: clean, fields: {} }
+  }
+
+  const body = clean.slice(match[0].length)
+
+  try {
+    const parsed = load(match[1]!)
+
+    return { body, fields: isRecord(parsed) ? parsed : {} }
+  } catch {
+    const fields: Fields = {}
+
+    for (const line of match[1]!.split(/\r?\n/)) {
+      const at = line.indexOf(':')
+
+      if (at >= 0) {
+        fields[line.slice(0, at).trim()] = line.slice(at + 1).trim()
+      }
+    }
+
+    return { body, fields }
+  }
+}
+
+/** Top-level `key`, else `metadata.hermes.<key>`. */
+function field(fields: Fields, key: string): unknown {
+  const top = fields[key]
+
+  if (top && !(Array.isArray(top) && top.length === 0)) {
+    return top
+  }
+
+  const meta = fields.metadata
+  const hermes = isRecord(meta) ? meta.hermes : undefined
+
+  return isRecord(hermes) ? hermes[key] : undefined
+}
+
+/** A list, or a comma-separated string (optionally bracketed, as the line fallback leaves it). */
+function stringList(raw: unknown): string[] {
+  const items = typeof raw === 'string' ? raw.replace(/^\[|\]$/g, '').split(',') : Array.isArray(raw) ? raw : []
+
+  return items
+    .filter(item => typeof item === 'string' || typeof item === 'number')
+    .map(item => String(item).trim().replace(/^["']|["']$/g, ''))
+    .filter(Boolean)
+}
+
+const scalar = (raw: unknown): string => (typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '')
+
+/** A drive-letter path ending `.md`. Spaces are legal in note names, so a match stops at quotes, `:` or the line. */
+const WINDOWS_MD = /(?<![A-Za-z])[A-Za-z]:[\\/]+[^\r\n"'`<>|*?:]*?\.md(?![\w-])/gi
+
+/** Absolute Windows `.md` paths, forward-slashed and de-duplicated. Code is scanned too: paths usually sit in it. */
+export function extractMdPaths(text: string): string[] {
+  return [...new Set([...text.matchAll(WINDOWS_MD)].map(match => normalizeSlashes(match[0]).replace(/\/{2,}/g, '/')))]
+}
+
+export function parseSkill(doc: SkillDoc): SkillIndex {
+  const { body, fields } = parseSkillFrontmatter(doc.text)
+  const name = scalar(fields.name) || doc.dir
+  const category = doc.category || 'general'
+
+  return {
+    category,
+    description: scalar(fields.description),
+    id: `${SKILL_PREFIX}${category}/${name}`,
+    links: extractWikilinks(body),
+    name,
+    paths: extractMdPaths(body),
+    related: stringList(field(fields, 'related_skills')),
+    tags: [...new Set(stringList(field(fields, 'tags')).map(tag => tag.replace(/^#/, '').toLowerCase()))]
+  }
+}
+
+/** Parse every document; the first of two with the same id wins. Sorted by id, so the graph is stable. */
+export function indexSkills(docs: readonly SkillDoc[]): SkillIndex[] {
+  const byId = new Map<string, SkillIndex>()
+
+  for (const doc of docs) {
+    const skill = parseSkill(doc)
+
+    if (!byId.has(skill.id)) {
+      byId.set(skill.id, skill)
+    }
+  }
+
+  return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id))
+}
+
+const pairKey = (a: string, b: string): string => (a < b ? `${a}\0${b}` : `${b}\0${a}`)
+
+/**
+ * Undirected `related_skills` edges where both skills exist, de-duplicated in first-seen order, self-links dropped.
+ * A name that matches no skill is returned as dangling for the skill that declared it.
+ */
+export function relatedEdges(skills: readonly SkillIndex[]): { dangling: Map<string, string[]>; edges: GraphEdge[] } {
+  const byName = new Map<string, string>()
+
+  for (const skill of skills) {
+    if (!byName.has(skill.name)) {
+      byName.set(skill.name, skill.id)
+    }
+  }
+
+  const dangling = new Map<string, string[]>()
+  const edges: GraphEdge[] = []
+  const seen = new Set<string>()
+
+  for (const skill of skills) {
+    for (const name of new Set(skill.related)) {
+      if (name === skill.name) {
+        continue
+      }
+
+      const target = byName.get(name)
+
+      if (!target) {
+        dangling.set(skill.id, [...(dangling.get(skill.id) ?? []), name])
+
+        continue
+      }
+
+      const key = pairKey(skill.id, target)
+
+      if (target !== skill.id && !seen.has(key)) {
+        seen.add(key)
+        edges.push({ kind: 'related', source: skill.id, target })
+      }
+    }
+  }
+
+  return { dangling, edges }
+}
+
+/**
+ * The part of an absolute path after the vault folder's name (`…/HermesMemory/A/B.md` → `A/B.md`), or null when the
+ * path does not pass through a folder of that name. Matching the name rather than the whole root lets a path written
+ * for another user or machine still resolve.
+ */
+export function vaultRelOfPath(path: string, vaultRoot: string): null | string {
+  const name = normalizeSlashes(vaultRoot).replace(/\/+$/, '').split('/').pop()?.toLowerCase()
+
+  if (!name) {
+    return null
+  }
+
+  const parts = normalizeSlashes(path).split('/')
+  const at = parts.map(part => part.toLowerCase()).lastIndexOf(name)
+
+  return at < 0 || at === parts.length - 1 ? null : parts.slice(at + 1).join('/')
+}
+
+export interface NoteTargets {
+  edges: GraphEdge[]
+  unresolvedLinks: string[]
+  unresolvedPaths: string[]
+}
+
+/**
+ * A skill's edges into the vault: body wikilinks (resolved exactly as vault wikilinks are) and absolute paths into
+ * the vault (which must name a note exactly). One edge per note; a wikilink wins over a path to the same note.
+ */
+export function noteEdges(
+  skill: SkillIndex,
+  resolve: (target: string) => string | undefined,
+  relsByLower: ReadonlyMap<string, string>,
+  vaultRoot: string
+): NoteTargets {
+  const targets = new Map<string, 'link' | 'path'>()
+  const unresolvedLinks = new Set<string>()
+  const unresolvedPaths = new Set<string>()
+
+  for (const link of skill.links) {
+    const rel = resolve(link)
+
+    if (rel) {
+      targets.set(rel, 'link')
+    } else {
+      unresolvedLinks.add(link)
+    }
+  }
+
+  for (const path of skill.paths) {
+    const inVault = vaultRelOfPath(path, vaultRoot)
+
+    if (inVault === null) {
+      continue
+    }
+
+    const rel = relsByLower.get(inVault.toLowerCase())
+
+    if (!rel) {
+      unresolvedPaths.add(path)
+    } else if (!targets.has(rel)) {
+      targets.set(rel, 'path')
+    }
+  }
+
+  return {
+    edges: [...targets].map(([target, kind]) => ({ kind, source: skill.id, target })),
+    unresolvedLinks: [...unresolvedLinks],
+    unresolvedPaths: [...unresolvedPaths]
+  }
+}
+
+/**
+ * The graph a view mode draws. `notes` returns the vault graph itself, untouched. Degrees count the edges the view
+ * actually has, so a note's radius grows with its skill links only where those are drawn.
+ */
+export function buildViewGraph(
+  vault: VaultGraph,
+  skills: readonly SkillIndex[],
+  mode: GraphViewMode,
+  vaultRoot: string
+): VaultGraph {
+  if (mode === 'notes') {
+    return vault
+  }
+
+  const related = relatedEdges(skills)
+  const rels = vault.nodes.map(node => node.id)
+  const resolve = linkResolver(rels)
+  const relsByLower = new Map(rels.map(rel => [rel.toLowerCase(), rel]))
+  const toNotes = skills.map(skill => noteEdges(skill, resolve, relsByLower, vaultRoot))
+  const skillEdges = mode === 'both' ? [...related.edges, ...toNotes.flatMap(item => item.edges)] : related.edges
+  const edges = mode === 'both' ? [...vault.edges, ...skillEdges] : skillEdges
+  const degree = new Map<string, number>()
+
+  for (const { source, target } of skillEdges) {
+    degree.set(source, (degree.get(source) ?? 0) + 1)
+    degree.set(target, (degree.get(target) ?? 0) + 1)
+  }
+
+  const skillNodes: GraphNode[] = skills.map((skill, index) => ({
+    degree: degree.get(skill.id) ?? 0,
+    description: skill.description,
+    dir: `${SKILL_PREFIX}${skill.category}`,
+    folder: `${SKILL_PREFIX}${skill.category}`,
+    id: skill.id,
+    kind: 'skill',
+    tags: skill.tags,
+    title: skill.name,
+    unresolved: {
+      links: toNotes[index]!.unresolvedLinks,
+      paths: toNotes[index]!.unresolvedPaths,
+      related: related.dangling.get(skill.id) ?? []
+    }
+  }))
+
+  const noteNodes =
+    mode === 'both'
+      ? vault.nodes.map(node => (degree.has(node.id) ? { ...node, degree: node.degree + degree.get(node.id)! } : node))
+      : []
+
+  return { edges, nodes: [...noteNodes, ...skillNodes] }
+}
+
+/** Distinct hues, far enough apart to tell neighbouring categories apart. */
+const SKILL_HUES = [205, 25, 135, 285, 50, 340, 170, 250, 0, 90, 315, 225]
+
+/** One palette hue per category folder, assigned in sorted order (repeats past the palette's length). */
+export function skillHues(folders: readonly string[]): Map<string, number> {
+  const categories = folders.filter(folder => folder.startsWith(SKILL_PREFIX)).sort()
+
+  return new Map(categories.map((folder, index) => [folder, SKILL_HUES[index % SKILL_HUES.length]!]))
+}

@@ -73,7 +73,11 @@ export const CSS = `
 .vc-hide-wrap { margin-left: auto; pointer-events: auto; }
 .vc-crumbs .vc-hide-wrap button { color: var(--vc-accent); }
 .vc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.vc-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+.vc-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.vc-dot[data-skill] { width: 7px; height: 7px; border-radius: 0; transform: rotate(45deg); }
+.vc-key { position: absolute; right: 8px; bottom: 44px; display: flex; flex-direction: column; gap: 1px; color: var(--vc-dim);
+  font-size: 0.6875rem; pointer-events: none; }
+.vc-key > span { display: flex; align-items: center; gap: 6px; justify-content: flex-start; }
 .vc-toolbar { position: absolute; left: 8px; right: 8px; top: 6px; display: flex; align-items: center; gap: 6px; }
 .vc-toolbar input { flex: 0 1 12rem; width: 12rem; min-width: 0; }
 .vc-toggle { padding: 1px 6px; color: var(--vc-dim); }

@@ -4,7 +4,7 @@
  * See docs/edge-treatment.md.
  */
 
-import type { GraphNode } from './model'
+import type { GraphEdge, GraphNode } from './model'
 
 /** From the two notes' `dir` and `folder` alone, in this order: same folder, same top-level folder, otherwise. */
 export type EdgeClass = 'across' | 'compartment' | 'top'
@@ -14,6 +14,7 @@ export const edgeClass = (a: Pick<GraphNode, 'dir' | 'folder'>, b: Pick<GraphNod
 
 export interface DrawnEdge<N> {
   class: EdgeClass
+  kind?: GraphEdge['kind']
   source: N
   target: N
 }
@@ -24,12 +25,12 @@ export interface DrawnEdge<N> {
  */
 export function drawnEdges<N extends Pick<GraphNode, 'dir' | 'folder' | 'id'>>(
   nodes: ReadonlyMap<string, N>,
-  edges: readonly { source: string; target: string }[]
+  edges: readonly GraphEdge[]
 ): DrawnEdge<N>[] {
   const seen = new Set<string>()
   const out: DrawnEdge<N>[] = []
 
-  for (const { source, target } of edges) {
+  for (const { kind, source, target } of edges) {
     const s = nodes.get(source)
     const t = nodes.get(target)
     const key = source < target ? `${source}\0${target}` : `${target}\0${source}`
@@ -39,7 +40,7 @@ export function drawnEdges<N extends Pick<GraphNode, 'dir' | 'folder' | 'id'>>(
     }
 
     seen.add(key)
-    out.push({ class: edgeClass(s, t), source: s, target: t })
+    out.push({ class: edgeClass(s, t), ...(kind && { kind }), source: s, target: t })
   }
 
   return out

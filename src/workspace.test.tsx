@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { FakeDisk } from '../test/fake-disk'
 import { PrefsStore } from './prefs'
+import { SkillStore } from './skill-store'
 import { VaultStore } from './store'
 import { VaultWorkspace } from './workspace'
 
@@ -251,5 +252,40 @@ describe('VaultWorkspace', () => {
     // Once in the tree, once on the tab.
     await waitFor(() => expect(screen.getAllByText('Omega')).toHaveLength(2))
     expect(store.get().active).toBe('Omega.md')
+  })
+})
+
+describe('VaultWorkspace skills views', () => {
+  const list = vi.fn(async () => [{ category: 'research', name: 'scan', path: 'C:\\h\\research\\scan' }])
+  const skillStore = () =>
+    new SkillStore(disk.bridge, prefs, {
+      detail: async () => ({ content: '---\nname: scan\ndescription: Scans\n---\nSee [[Alpha]] and [[Nope]]', ok: true }),
+      list
+    })
+
+  it('reads no skills in the notes view, then switches to skills and combined', async () => {
+    list.mockClear()
+    render(<VaultWorkspace fs={disk.bridge} prefs={prefs} skills={skillStore()} store={store} />)
+    await screen.findByText('2 notes · 1 links')
+    expect(list).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Skills' }))
+    await screen.findByText('1 skills · 0 notes · 0 links · 1 unresolved')
+    expect(screen.getByRole('button', { name: 'research' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Both' }))
+    await screen.findByText('1 skills · 2 notes · 2 links · 1 unresolved')
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Notes' }))
+    await screen.findByText('2 notes · 1 links')
+    expect(screen.queryByRole('button', { name: 'research' })).toBeNull()
+  })
+
+  it('says why skills are missing and keeps the view switch reachable', async () => {
+    prefs.set({ view: 'skills' })
+    render(<VaultWorkspace fs={disk.bridge} prefs={prefs} skills={new SkillStore(disk.bridge, prefs, null)} store={store} />)
+
+    await screen.findByText(/cannot list skills/)
+    expect(screen.getByRole('radio', { name: 'Notes' })).toBeTruthy()
   })
 })

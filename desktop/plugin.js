@@ -80,7 +80,7 @@ function extractWikilinks(text) {
   }
   return targets;
 }
-function rewriteWikilinks(text, map) {
+function rewriteWikilinks(text, map2) {
   const code2 = codeRanges(text);
   let count = 0;
   const out = text.replace(
@@ -89,7 +89,7 @@ function rewriteWikilinks(text, map) {
       if (inRanges(code2, offset)) {
         return whole;
       }
-      const next = map(target.trim());
+      const next = map2(target.trim());
       if (next === null || next === target.trim()) {
         return whole;
       }
@@ -207,10 +207,10 @@ function buildGraph(notes) {
   };
 }
 function sameGraph(a3, b) {
-  return a3.nodes.length === b.nodes.length && a3.edges.length === b.edges.length && a3.nodes.every((node, i2) => {
-    const other = b.nodes[i2];
+  return a3.nodes.length === b.nodes.length && a3.edges.length === b.edges.length && a3.nodes.every((node, i3) => {
+    const other = b.nodes[i3];
     return node.id === other.id && node.degree === other.degree && node.title === other.title && node.tags.length === other.tags.length && node.tags.every((tag, j) => tag === other.tags[j]);
-  }) && a3.edges.every((edge, i2) => edge.source === b.edges[i2].source && edge.target === b.edges[i2].target);
+  }) && a3.edges.every((edge, i3) => edge.source === b.edges[i3].source && edge.target === b.edges[i3].target);
 }
 var radiusOf = (node) => 3 + Math.sqrt(node.degree) * 1.7;
 var backlinksOf = (graph, rel) => graph.edges.filter((edge) => edge.target === rel).map((edge) => edge.source);
@@ -241,7 +241,7 @@ function filterGraph(graph, filter) {
   };
   const keep = new Set(
     graph.nodes.filter(
-      (node) => !hidden(node.dir) && (!allowed || allowed.has(node.id)) && (filter.showOrphans || node.degree > 0 || node.id === filter.local?.rel)
+      (node) => !hidden(node.dir) && (!allowed || allowed.has(node.id)) && ((node.kind === "skill" ? filter.showSkillOrphans ?? true : filter.showOrphans) || node.degree > 0 || node.id === filter.local?.rel)
     ).map((node) => node.id)
   );
   return {
@@ -254,7 +254,8 @@ function matchesSearch(node, query) {
   if (!q) {
     return true;
   }
-  return q.startsWith("#") ? node.tags.some((tag) => tag.startsWith(q.slice(1))) : node.title.toLowerCase().includes(q) || node.id.toLowerCase().includes(q);
+  return q.startsWith("#") ? node.tags.some((tag) => tag.startsWith(q.slice(1))) : node.title.toLowerCase().includes(q) || // The `skill:` namespace is not part of what the user searches.
+  (node.kind === "skill" ? node.id.slice(node.id.indexOf(":") + 1) : node.id).toLowerCase().includes(q);
 }
 function clampSplit(fraction) {
   if (!Number.isFinite(fraction) || fraction <= 0.02) {
@@ -557,6 +558,17 @@ var en = {
     graphLabel: "Note graph. Arrow keys move between linked notes, Enter opens the selected note.",
     hiddenGroup: "Hidden",
     hiddenSuffix: "(hidden)",
+    key: "Shapes and line styles",
+    keyNote: "note",
+    keyPath: "vault path",
+    keySkill: "skill",
+    keySkillLink: "skill wikilink",
+    keyWikilink: "note wikilink",
+    skillStats: (skills, notes, links, unresolved) => `${skills} skills \xB7 ${notes} notes \xB7 ${links} links \xB7 ${unresolved} unresolved`,
+    view: "Graph contents",
+    viewBoth: "Both",
+    viewNotes: "Notes",
+    viewSkills: "Skills",
     hideFolder: (path, notes) => `Hide ${path} (${notes} notes)`,
     labelsNow: (mode) => `Note labels: ${mode}. Click to change.`,
     layout: "Graph layout",
@@ -592,6 +604,7 @@ var en = {
   },
   settings: {
     autosave: "Autosave delay (ms)",
+    chooseSkills: "Choose folder\u2026",
     chooseVault: "Choose vault folder\u2026",
     cluster: "Graph layout",
     hiddenFolders: "Folders to skip (comma separated)",
@@ -600,8 +613,22 @@ var en = {
     labelsAuto: "When zoomed in",
     labelsNever: "Never",
     orphans: "Show notes with no links",
+    resetSkills: "Use Hermes skills",
+    skillsDefault: "Hermes skills (default)",
+    skillsRoot: "Skills folder",
     remoteImages: "Load images linked from the web in Preview (the image host can see your IP address)",
     vault: "Vault folder"
+  },
+  skills: {
+    danglingRelated: (names) => `Related skills not found: ${names}`,
+    error: (message) => `Could not load skills: ${message}`,
+    failed: (count) => `${count} skill(s) could not be read and are not shown.`,
+    noAccess: "Hermes has no access to the skills folder. Choose it again in Settings, or switch back to Hermes skills.",
+    none: "No skills found.",
+    reload: "Reload skills",
+    unavailable: "This Hermes Desktop build cannot list skills. Update Hermes, or choose a skills folder in Settings.",
+    unresolvedLinks: (names) => `Unresolved wikilinks: ${names}`,
+    unresolvedPaths: (paths) => `Vault paths with no note: ${paths}`
   },
   tree: {
     changeVault: "Change vault folder",
@@ -657,9 +684,12 @@ var DEFAULT_PREFS = {
   remoteImages: false,
   showHidden: false,
   showOrphans: true,
+  showSkillOrphans: true,
+  skillsRoot: "",
   treeOpen: true,
   vaultRoot: "",
-  vaults: []
+  vaults: [],
+  view: "notes"
 };
 var EMPTY_VAULT_STATE = {
   active: null,
@@ -919,6 +949,22 @@ function VaultSettings({ fs, prefs: store }) {
       )
     ] }),
     /* @__PURE__ */ jsxs("label", { children: [
+      /* @__PURE__ */ jsx("span", { children: t2("settings.skillsRoot") }),
+      /* @__PURE__ */ jsx("input", { placeholder: t2("settings.skillsDefault"), readOnly: true, type: "text", value: prefs.skillsRoot }),
+      /* @__PURE__ */ jsx(
+        "button",
+        {
+          className: "vc-btn",
+          onClick: () => {
+            void chooseVaultFolder(fs).then((picked) => picked && store.set({ skillsRoot: picked }));
+          },
+          type: "button",
+          children: t2("settings.chooseSkills")
+        }
+      ),
+      prefs.skillsRoot && /* @__PURE__ */ jsx("button", { className: "vc-btn", onClick: () => store.set({ skillsRoot: "" }), type: "button", children: t2("settings.resetSkills") })
+    ] }),
+    /* @__PURE__ */ jsxs("label", { children: [
       /* @__PURE__ */ jsx("span", { children: t2("settings.hiddenFolders") }),
       /* @__PURE__ */ jsx(
         "input",
@@ -992,17 +1038,2888 @@ function VaultSettings({ fs, prefs: store }) {
   ] });
 }
 
+// node_modules/js-yaml/dist/js-yaml.mjs
+function isNothing(subject) {
+  return typeof subject === "undefined" || subject === null;
+}
+function isObject(subject) {
+  return typeof subject === "object" && subject !== null;
+}
+function toArray(sequence) {
+  if (Array.isArray(sequence)) return sequence;
+  else if (isNothing(sequence)) return [];
+  return [sequence];
+}
+function extend(target, source) {
+  var index2, length, key, sourceKeys;
+  if (source) {
+    sourceKeys = Object.keys(source);
+    for (index2 = 0, length = sourceKeys.length; index2 < length; index2 += 1) {
+      key = sourceKeys[index2];
+      target[key] = source[key];
+    }
+  }
+  return target;
+}
+function repeat(string2, count) {
+  var result = "", cycle;
+  for (cycle = 0; cycle < count; cycle += 1) {
+    result += string2;
+  }
+  return result;
+}
+function isNegativeZero(number2) {
+  return number2 === 0 && Number.NEGATIVE_INFINITY === 1 / number2;
+}
+var isNothing_1 = isNothing;
+var isObject_1 = isObject;
+var toArray_1 = toArray;
+var repeat_1 = repeat;
+var isNegativeZero_1 = isNegativeZero;
+var extend_1 = extend;
+var common = {
+  isNothing: isNothing_1,
+  isObject: isObject_1,
+  toArray: toArray_1,
+  repeat: repeat_1,
+  isNegativeZero: isNegativeZero_1,
+  extend: extend_1
+};
+function formatError(exception2, compact) {
+  var where = "", message = exception2.reason || "(unknown reason)";
+  if (!exception2.mark) return message;
+  if (exception2.mark.name) {
+    where += 'in "' + exception2.mark.name + '" ';
+  }
+  where += "(" + (exception2.mark.line + 1) + ":" + (exception2.mark.column + 1) + ")";
+  if (!compact && exception2.mark.snippet) {
+    where += "\n\n" + exception2.mark.snippet;
+  }
+  return message + " " + where;
+}
+function YAMLException$1(reason, mark) {
+  Error.call(this);
+  this.name = "YAMLException";
+  this.reason = reason;
+  this.mark = mark;
+  this.message = formatError(this, false);
+  if (Error.captureStackTrace) {
+    Error.captureStackTrace(this, this.constructor);
+  } else {
+    this.stack = new Error().stack || "";
+  }
+}
+YAMLException$1.prototype = Object.create(Error.prototype);
+YAMLException$1.prototype.constructor = YAMLException$1;
+YAMLException$1.prototype.toString = function toString(compact) {
+  return this.name + ": " + formatError(this, compact);
+};
+var exception = YAMLException$1;
+function getLine(buffer, lineStart, lineEnd, position, maxLineLength) {
+  var head = "";
+  var tail = "";
+  var maxHalfLength = Math.floor(maxLineLength / 2) - 1;
+  if (position - lineStart > maxHalfLength) {
+    head = " ... ";
+    lineStart = position - maxHalfLength + head.length;
+  }
+  if (lineEnd - position > maxHalfLength) {
+    tail = " ...";
+    lineEnd = position + maxHalfLength - tail.length;
+  }
+  return {
+    str: head + buffer.slice(lineStart, lineEnd).replace(/\t/g, "\u2192") + tail,
+    pos: position - lineStart + head.length
+    // relative position
+  };
+}
+function padStart(string2, max) {
+  return common.repeat(" ", max - string2.length) + string2;
+}
+function makeSnippet(mark, options) {
+  options = Object.create(options || null);
+  if (!mark.buffer) return null;
+  if (!options.maxLength) options.maxLength = 79;
+  if (typeof options.indent !== "number") options.indent = 1;
+  if (typeof options.linesBefore !== "number") options.linesBefore = 3;
+  if (typeof options.linesAfter !== "number") options.linesAfter = 2;
+  var re = /\r?\n|\r|\0/g;
+  var lineStarts = [0];
+  var lineEnds = [];
+  var match;
+  var foundLineNo = -1;
+  while (match = re.exec(mark.buffer)) {
+    lineEnds.push(match.index);
+    lineStarts.push(match.index + match[0].length);
+    if (mark.position <= match.index && foundLineNo < 0) {
+      foundLineNo = lineStarts.length - 2;
+    }
+  }
+  if (foundLineNo < 0) foundLineNo = lineStarts.length - 1;
+  var result = "", i3, line;
+  var lineNoLength = Math.min(mark.line + options.linesAfter, lineEnds.length).toString().length;
+  var maxLineLength = options.maxLength - (options.indent + lineNoLength + 3);
+  for (i3 = 1; i3 <= options.linesBefore; i3++) {
+    if (foundLineNo - i3 < 0) break;
+    line = getLine(
+      mark.buffer,
+      lineStarts[foundLineNo - i3],
+      lineEnds[foundLineNo - i3],
+      mark.position - (lineStarts[foundLineNo] - lineStarts[foundLineNo - i3]),
+      maxLineLength
+    );
+    result = common.repeat(" ", options.indent) + padStart((mark.line - i3 + 1).toString(), lineNoLength) + " | " + line.str + "\n" + result;
+  }
+  line = getLine(mark.buffer, lineStarts[foundLineNo], lineEnds[foundLineNo], mark.position, maxLineLength);
+  result += common.repeat(" ", options.indent) + padStart((mark.line + 1).toString(), lineNoLength) + " | " + line.str + "\n";
+  result += common.repeat("-", options.indent + lineNoLength + 3 + line.pos) + "^\n";
+  for (i3 = 1; i3 <= options.linesAfter; i3++) {
+    if (foundLineNo + i3 >= lineEnds.length) break;
+    line = getLine(
+      mark.buffer,
+      lineStarts[foundLineNo + i3],
+      lineEnds[foundLineNo + i3],
+      mark.position - (lineStarts[foundLineNo] - lineStarts[foundLineNo + i3]),
+      maxLineLength
+    );
+    result += common.repeat(" ", options.indent) + padStart((mark.line + i3 + 1).toString(), lineNoLength) + " | " + line.str + "\n";
+  }
+  return result.replace(/\n$/, "");
+}
+var snippet = makeSnippet;
+var TYPE_CONSTRUCTOR_OPTIONS = [
+  "kind",
+  "multi",
+  "resolve",
+  "construct",
+  "instanceOf",
+  "predicate",
+  "represent",
+  "representName",
+  "defaultStyle",
+  "styleAliases"
+];
+var YAML_NODE_KINDS = [
+  "scalar",
+  "sequence",
+  "mapping"
+];
+function compileStyleAliases(map2) {
+  var result = {};
+  if (map2 !== null) {
+    Object.keys(map2).forEach(function(style) {
+      map2[style].forEach(function(alias) {
+        result[String(alias)] = style;
+      });
+    });
+  }
+  return result;
+}
+function Type$1(tag, options) {
+  options = options || {};
+  Object.keys(options).forEach(function(name2) {
+    if (TYPE_CONSTRUCTOR_OPTIONS.indexOf(name2) === -1) {
+      throw new exception('Unknown option "' + name2 + '" is met in definition of "' + tag + '" YAML type.');
+    }
+  });
+  this.options = options;
+  this.tag = tag;
+  this.kind = options["kind"] || null;
+  this.resolve = options["resolve"] || function() {
+    return true;
+  };
+  this.construct = options["construct"] || function(data) {
+    return data;
+  };
+  this.instanceOf = options["instanceOf"] || null;
+  this.predicate = options["predicate"] || null;
+  this.represent = options["represent"] || null;
+  this.representName = options["representName"] || null;
+  this.defaultStyle = options["defaultStyle"] || null;
+  this.multi = options["multi"] || false;
+  this.styleAliases = compileStyleAliases(options["styleAliases"] || null);
+  if (YAML_NODE_KINDS.indexOf(this.kind) === -1) {
+    throw new exception('Unknown kind "' + this.kind + '" is specified for "' + tag + '" YAML type.');
+  }
+}
+var type = Type$1;
+function compileList(schema2, name2) {
+  var result = [];
+  schema2[name2].forEach(function(currentType) {
+    var newIndex = result.length;
+    result.forEach(function(previousType, previousIndex) {
+      if (previousType.tag === currentType.tag && previousType.kind === currentType.kind && previousType.multi === currentType.multi) {
+        newIndex = previousIndex;
+      }
+    });
+    result[newIndex] = currentType;
+  });
+  return result;
+}
+function compileMap() {
+  var result = {
+    scalar: {},
+    sequence: {},
+    mapping: {},
+    fallback: {},
+    multi: {
+      scalar: [],
+      sequence: [],
+      mapping: [],
+      fallback: []
+    }
+  }, index2, length;
+  function collectType(type2) {
+    if (type2.multi) {
+      result.multi[type2.kind].push(type2);
+      result.multi["fallback"].push(type2);
+    } else {
+      result[type2.kind][type2.tag] = result["fallback"][type2.tag] = type2;
+    }
+  }
+  for (index2 = 0, length = arguments.length; index2 < length; index2 += 1) {
+    arguments[index2].forEach(collectType);
+  }
+  return result;
+}
+function Schema$1(definition) {
+  return this.extend(definition);
+}
+Schema$1.prototype.extend = function extend2(definition) {
+  var implicit = [];
+  var explicit = [];
+  if (definition instanceof type) {
+    explicit.push(definition);
+  } else if (Array.isArray(definition)) {
+    explicit = explicit.concat(definition);
+  } else if (definition && (Array.isArray(definition.implicit) || Array.isArray(definition.explicit))) {
+    if (definition.implicit) implicit = implicit.concat(definition.implicit);
+    if (definition.explicit) explicit = explicit.concat(definition.explicit);
+  } else {
+    throw new exception("Schema.extend argument should be a Type, [ Type ], or a schema definition ({ implicit: [...], explicit: [...] })");
+  }
+  implicit.forEach(function(type$1) {
+    if (!(type$1 instanceof type)) {
+      throw new exception("Specified list of YAML types (or a single Type object) contains a non-Type object.");
+    }
+    if (type$1.loadKind && type$1.loadKind !== "scalar") {
+      throw new exception("There is a non-scalar type in the implicit list of a schema. Implicit resolving of such types is not supported.");
+    }
+    if (type$1.multi) {
+      throw new exception("There is a multi type in the implicit list of a schema. Multi tags can only be listed as explicit.");
+    }
+  });
+  explicit.forEach(function(type$1) {
+    if (!(type$1 instanceof type)) {
+      throw new exception("Specified list of YAML types (or a single Type object) contains a non-Type object.");
+    }
+  });
+  var result = Object.create(Schema$1.prototype);
+  result.implicit = (this.implicit || []).concat(implicit);
+  result.explicit = (this.explicit || []).concat(explicit);
+  result.compiledImplicit = compileList(result, "implicit");
+  result.compiledExplicit = compileList(result, "explicit");
+  result.compiledTypeMap = compileMap(result.compiledImplicit, result.compiledExplicit);
+  return result;
+};
+var schema = Schema$1;
+var str = new type("tag:yaml.org,2002:str", {
+  kind: "scalar",
+  construct: function(data) {
+    return data !== null ? data : "";
+  }
+});
+var seq = new type("tag:yaml.org,2002:seq", {
+  kind: "sequence",
+  construct: function(data) {
+    return data !== null ? data : [];
+  }
+});
+var map = new type("tag:yaml.org,2002:map", {
+  kind: "mapping",
+  construct: function(data) {
+    return data !== null ? data : {};
+  }
+});
+var failsafe = new schema({
+  explicit: [
+    str,
+    seq,
+    map
+  ]
+});
+function resolveYamlNull(data) {
+  if (data === null) return true;
+  var max = data.length;
+  return max === 1 && data === "~" || max === 4 && (data === "null" || data === "Null" || data === "NULL");
+}
+function constructYamlNull() {
+  return null;
+}
+function isNull(object) {
+  return object === null;
+}
+var _null = new type("tag:yaml.org,2002:null", {
+  kind: "scalar",
+  resolve: resolveYamlNull,
+  construct: constructYamlNull,
+  predicate: isNull,
+  represent: {
+    canonical: function() {
+      return "~";
+    },
+    lowercase: function() {
+      return "null";
+    },
+    uppercase: function() {
+      return "NULL";
+    },
+    camelcase: function() {
+      return "Null";
+    },
+    empty: function() {
+      return "";
+    }
+  },
+  defaultStyle: "lowercase"
+});
+function resolveYamlBoolean(data) {
+  if (data === null) return false;
+  var max = data.length;
+  return max === 4 && (data === "true" || data === "True" || data === "TRUE") || max === 5 && (data === "false" || data === "False" || data === "FALSE");
+}
+function constructYamlBoolean(data) {
+  return data === "true" || data === "True" || data === "TRUE";
+}
+function isBoolean(object) {
+  return Object.prototype.toString.call(object) === "[object Boolean]";
+}
+var bool = new type("tag:yaml.org,2002:bool", {
+  kind: "scalar",
+  resolve: resolveYamlBoolean,
+  construct: constructYamlBoolean,
+  predicate: isBoolean,
+  represent: {
+    lowercase: function(object) {
+      return object ? "true" : "false";
+    },
+    uppercase: function(object) {
+      return object ? "TRUE" : "FALSE";
+    },
+    camelcase: function(object) {
+      return object ? "True" : "False";
+    }
+  },
+  defaultStyle: "lowercase"
+});
+function isHexCode(c3) {
+  return 48 <= c3 && c3 <= 57 || 65 <= c3 && c3 <= 70 || 97 <= c3 && c3 <= 102;
+}
+function isOctCode(c3) {
+  return 48 <= c3 && c3 <= 55;
+}
+function isDecCode(c3) {
+  return 48 <= c3 && c3 <= 57;
+}
+function resolveYamlInteger(data) {
+  if (data === null) return false;
+  var max = data.length, index2 = 0, hasDigits = false, ch;
+  if (!max) return false;
+  ch = data[index2];
+  if (ch === "-" || ch === "+") {
+    ch = data[++index2];
+  }
+  if (ch === "0") {
+    if (index2 + 1 === max) return true;
+    ch = data[++index2];
+    if (ch === "b") {
+      index2++;
+      for (; index2 < max; index2++) {
+        ch = data[index2];
+        if (ch === "_") continue;
+        if (ch !== "0" && ch !== "1") return false;
+        hasDigits = true;
+      }
+      return hasDigits && ch !== "_";
+    }
+    if (ch === "x") {
+      index2++;
+      for (; index2 < max; index2++) {
+        ch = data[index2];
+        if (ch === "_") continue;
+        if (!isHexCode(data.charCodeAt(index2))) return false;
+        hasDigits = true;
+      }
+      return hasDigits && ch !== "_";
+    }
+    if (ch === "o") {
+      index2++;
+      for (; index2 < max; index2++) {
+        ch = data[index2];
+        if (ch === "_") continue;
+        if (!isOctCode(data.charCodeAt(index2))) return false;
+        hasDigits = true;
+      }
+      return hasDigits && ch !== "_";
+    }
+  }
+  if (ch === "_") return false;
+  for (; index2 < max; index2++) {
+    ch = data[index2];
+    if (ch === "_") continue;
+    if (!isDecCode(data.charCodeAt(index2))) {
+      return false;
+    }
+    hasDigits = true;
+  }
+  if (!hasDigits || ch === "_") return false;
+  return true;
+}
+function constructYamlInteger(data) {
+  var value = data, sign = 1, ch;
+  if (value.indexOf("_") !== -1) {
+    value = value.replace(/_/g, "");
+  }
+  ch = value[0];
+  if (ch === "-" || ch === "+") {
+    if (ch === "-") sign = -1;
+    value = value.slice(1);
+    ch = value[0];
+  }
+  if (value === "0") return 0;
+  if (ch === "0") {
+    if (value[1] === "b") return sign * parseInt(value.slice(2), 2);
+    if (value[1] === "x") return sign * parseInt(value.slice(2), 16);
+    if (value[1] === "o") return sign * parseInt(value.slice(2), 8);
+  }
+  return sign * parseInt(value, 10);
+}
+function isInteger(object) {
+  return Object.prototype.toString.call(object) === "[object Number]" && (object % 1 === 0 && !common.isNegativeZero(object));
+}
+var int = new type("tag:yaml.org,2002:int", {
+  kind: "scalar",
+  resolve: resolveYamlInteger,
+  construct: constructYamlInteger,
+  predicate: isInteger,
+  represent: {
+    binary: function(obj) {
+      return obj >= 0 ? "0b" + obj.toString(2) : "-0b" + obj.toString(2).slice(1);
+    },
+    octal: function(obj) {
+      return obj >= 0 ? "0o" + obj.toString(8) : "-0o" + obj.toString(8).slice(1);
+    },
+    decimal: function(obj) {
+      return obj.toString(10);
+    },
+    /* eslint-disable max-len */
+    hexadecimal: function(obj) {
+      return obj >= 0 ? "0x" + obj.toString(16).toUpperCase() : "-0x" + obj.toString(16).toUpperCase().slice(1);
+    }
+  },
+  defaultStyle: "decimal",
+  styleAliases: {
+    binary: [2, "bin"],
+    octal: [8, "oct"],
+    decimal: [10, "dec"],
+    hexadecimal: [16, "hex"]
+  }
+});
+var YAML_FLOAT_PATTERN = new RegExp(
+  // 2.5e4, 2.5 and integers
+  "^(?:[-+]?(?:[0-9][0-9_]*)(?:\\.[0-9_]*)?(?:[eE][-+]?[0-9]+)?|\\.[0-9_]+(?:[eE][-+]?[0-9]+)?|[-+]?\\.(?:inf|Inf|INF)|\\.(?:nan|NaN|NAN))$"
+);
+function resolveYamlFloat(data) {
+  if (data === null) return false;
+  if (!YAML_FLOAT_PATTERN.test(data) || // Quick hack to not allow integers end with `_`
+  // Probably should update regexp & check speed
+  data[data.length - 1] === "_") {
+    return false;
+  }
+  return true;
+}
+function constructYamlFloat(data) {
+  var value, sign;
+  value = data.replace(/_/g, "").toLowerCase();
+  sign = value[0] === "-" ? -1 : 1;
+  if ("+-".indexOf(value[0]) >= 0) {
+    value = value.slice(1);
+  }
+  if (value === ".inf") {
+    return sign === 1 ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
+  } else if (value === ".nan") {
+    return NaN;
+  }
+  return sign * parseFloat(value, 10);
+}
+var SCIENTIFIC_WITHOUT_DOT = /^[-+]?[0-9]+e/;
+function representYamlFloat(object, style) {
+  var res;
+  if (isNaN(object)) {
+    switch (style) {
+      case "lowercase":
+        return ".nan";
+      case "uppercase":
+        return ".NAN";
+      case "camelcase":
+        return ".NaN";
+    }
+  } else if (Number.POSITIVE_INFINITY === object) {
+    switch (style) {
+      case "lowercase":
+        return ".inf";
+      case "uppercase":
+        return ".INF";
+      case "camelcase":
+        return ".Inf";
+    }
+  } else if (Number.NEGATIVE_INFINITY === object) {
+    switch (style) {
+      case "lowercase":
+        return "-.inf";
+      case "uppercase":
+        return "-.INF";
+      case "camelcase":
+        return "-.Inf";
+    }
+  } else if (common.isNegativeZero(object)) {
+    return "-0.0";
+  }
+  res = object.toString(10);
+  return SCIENTIFIC_WITHOUT_DOT.test(res) ? res.replace("e", ".e") : res;
+}
+function isFloat(object) {
+  return Object.prototype.toString.call(object) === "[object Number]" && (object % 1 !== 0 || common.isNegativeZero(object));
+}
+var float = new type("tag:yaml.org,2002:float", {
+  kind: "scalar",
+  resolve: resolveYamlFloat,
+  construct: constructYamlFloat,
+  predicate: isFloat,
+  represent: representYamlFloat,
+  defaultStyle: "lowercase"
+});
+var json = failsafe.extend({
+  implicit: [
+    _null,
+    bool,
+    int,
+    float
+  ]
+});
+var core = json;
+var YAML_DATE_REGEXP = new RegExp(
+  "^([0-9][0-9][0-9][0-9])-([0-9][0-9])-([0-9][0-9])$"
+);
+var YAML_TIMESTAMP_REGEXP = new RegExp(
+  "^([0-9][0-9][0-9][0-9])-([0-9][0-9]?)-([0-9][0-9]?)(?:[Tt]|[ \\t]+)([0-9][0-9]?):([0-9][0-9]):([0-9][0-9])(?:\\.([0-9]*))?(?:[ \\t]*(Z|([-+])([0-9][0-9]?)(?::([0-9][0-9]))?))?$"
+);
+function resolveYamlTimestamp(data) {
+  if (data === null) return false;
+  if (YAML_DATE_REGEXP.exec(data) !== null) return true;
+  if (YAML_TIMESTAMP_REGEXP.exec(data) !== null) return true;
+  return false;
+}
+function constructYamlTimestamp(data) {
+  var match, year, month, day, hour, minute, second, fraction = 0, delta = null, tz_hour, tz_minute, date;
+  match = YAML_DATE_REGEXP.exec(data);
+  if (match === null) match = YAML_TIMESTAMP_REGEXP.exec(data);
+  if (match === null) throw new Error("Date resolve error");
+  year = +match[1];
+  month = +match[2] - 1;
+  day = +match[3];
+  if (!match[4]) {
+    return new Date(Date.UTC(year, month, day));
+  }
+  hour = +match[4];
+  minute = +match[5];
+  second = +match[6];
+  if (match[7]) {
+    fraction = match[7].slice(0, 3);
+    while (fraction.length < 3) {
+      fraction += "0";
+    }
+    fraction = +fraction;
+  }
+  if (match[9]) {
+    tz_hour = +match[10];
+    tz_minute = +(match[11] || 0);
+    delta = (tz_hour * 60 + tz_minute) * 6e4;
+    if (match[9] === "-") delta = -delta;
+  }
+  date = new Date(Date.UTC(year, month, day, hour, minute, second, fraction));
+  if (delta) date.setTime(date.getTime() - delta);
+  return date;
+}
+function representYamlTimestamp(object) {
+  return object.toISOString();
+}
+var timestamp = new type("tag:yaml.org,2002:timestamp", {
+  kind: "scalar",
+  resolve: resolveYamlTimestamp,
+  construct: constructYamlTimestamp,
+  instanceOf: Date,
+  represent: representYamlTimestamp
+});
+function resolveYamlMerge(data) {
+  return data === "<<" || data === null;
+}
+var merge = new type("tag:yaml.org,2002:merge", {
+  kind: "scalar",
+  resolve: resolveYamlMerge
+});
+var BASE64_MAP = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=\n\r";
+function resolveYamlBinary(data) {
+  if (data === null) return false;
+  var code2, idx, bitlen = 0, max = data.length, map2 = BASE64_MAP;
+  for (idx = 0; idx < max; idx++) {
+    code2 = map2.indexOf(data.charAt(idx));
+    if (code2 > 64) continue;
+    if (code2 < 0) return false;
+    bitlen += 6;
+  }
+  return bitlen % 8 === 0;
+}
+function constructYamlBinary(data) {
+  var idx, tailbits, input = data.replace(/[\r\n=]/g, ""), max = input.length, map2 = BASE64_MAP, bits = 0, result = [];
+  for (idx = 0; idx < max; idx++) {
+    if (idx % 4 === 0 && idx) {
+      result.push(bits >> 16 & 255);
+      result.push(bits >> 8 & 255);
+      result.push(bits & 255);
+    }
+    bits = bits << 6 | map2.indexOf(input.charAt(idx));
+  }
+  tailbits = max % 4 * 6;
+  if (tailbits === 0) {
+    result.push(bits >> 16 & 255);
+    result.push(bits >> 8 & 255);
+    result.push(bits & 255);
+  } else if (tailbits === 18) {
+    result.push(bits >> 10 & 255);
+    result.push(bits >> 2 & 255);
+  } else if (tailbits === 12) {
+    result.push(bits >> 4 & 255);
+  }
+  return new Uint8Array(result);
+}
+function representYamlBinary(object) {
+  var result = "", bits = 0, idx, tail, max = object.length, map2 = BASE64_MAP;
+  for (idx = 0; idx < max; idx++) {
+    if (idx % 3 === 0 && idx) {
+      result += map2[bits >> 18 & 63];
+      result += map2[bits >> 12 & 63];
+      result += map2[bits >> 6 & 63];
+      result += map2[bits & 63];
+    }
+    bits = (bits << 8) + object[idx];
+  }
+  tail = max % 3;
+  if (tail === 0) {
+    result += map2[bits >> 18 & 63];
+    result += map2[bits >> 12 & 63];
+    result += map2[bits >> 6 & 63];
+    result += map2[bits & 63];
+  } else if (tail === 2) {
+    result += map2[bits >> 10 & 63];
+    result += map2[bits >> 4 & 63];
+    result += map2[bits << 2 & 63];
+    result += map2[64];
+  } else if (tail === 1) {
+    result += map2[bits >> 2 & 63];
+    result += map2[bits << 4 & 63];
+    result += map2[64];
+    result += map2[64];
+  }
+  return result;
+}
+function isBinary(obj) {
+  return Object.prototype.toString.call(obj) === "[object Uint8Array]";
+}
+var binary = new type("tag:yaml.org,2002:binary", {
+  kind: "scalar",
+  resolve: resolveYamlBinary,
+  construct: constructYamlBinary,
+  predicate: isBinary,
+  represent: representYamlBinary
+});
+var _hasOwnProperty$3 = Object.prototype.hasOwnProperty;
+var _toString$2 = Object.prototype.toString;
+function resolveYamlOmap(data) {
+  if (data === null) return true;
+  var objectKeys = [], index2, length, pair, pairKey2, pairHasKey, object = data;
+  for (index2 = 0, length = object.length; index2 < length; index2 += 1) {
+    pair = object[index2];
+    pairHasKey = false;
+    if (_toString$2.call(pair) !== "[object Object]") return false;
+    for (pairKey2 in pair) {
+      if (_hasOwnProperty$3.call(pair, pairKey2)) {
+        if (!pairHasKey) pairHasKey = true;
+        else return false;
+      }
+    }
+    if (!pairHasKey) return false;
+    if (objectKeys.indexOf(pairKey2) === -1) objectKeys.push(pairKey2);
+    else return false;
+  }
+  return true;
+}
+function constructYamlOmap(data) {
+  return data !== null ? data : [];
+}
+var omap = new type("tag:yaml.org,2002:omap", {
+  kind: "sequence",
+  resolve: resolveYamlOmap,
+  construct: constructYamlOmap
+});
+var _toString$1 = Object.prototype.toString;
+function resolveYamlPairs(data) {
+  if (data === null) return true;
+  var index2, length, pair, keys, result, object = data;
+  result = new Array(object.length);
+  for (index2 = 0, length = object.length; index2 < length; index2 += 1) {
+    pair = object[index2];
+    if (_toString$1.call(pair) !== "[object Object]") return false;
+    keys = Object.keys(pair);
+    if (keys.length !== 1) return false;
+    result[index2] = [keys[0], pair[keys[0]]];
+  }
+  return true;
+}
+function constructYamlPairs(data) {
+  if (data === null) return [];
+  var index2, length, pair, keys, result, object = data;
+  result = new Array(object.length);
+  for (index2 = 0, length = object.length; index2 < length; index2 += 1) {
+    pair = object[index2];
+    keys = Object.keys(pair);
+    result[index2] = [keys[0], pair[keys[0]]];
+  }
+  return result;
+}
+var pairs = new type("tag:yaml.org,2002:pairs", {
+  kind: "sequence",
+  resolve: resolveYamlPairs,
+  construct: constructYamlPairs
+});
+var _hasOwnProperty$2 = Object.prototype.hasOwnProperty;
+function resolveYamlSet(data) {
+  if (data === null) return true;
+  var key, object = data;
+  for (key in object) {
+    if (_hasOwnProperty$2.call(object, key)) {
+      if (object[key] !== null) return false;
+    }
+  }
+  return true;
+}
+function constructYamlSet(data) {
+  return data !== null ? data : {};
+}
+var set = new type("tag:yaml.org,2002:set", {
+  kind: "mapping",
+  resolve: resolveYamlSet,
+  construct: constructYamlSet
+});
+var _default = core.extend({
+  implicit: [
+    timestamp,
+    merge
+  ],
+  explicit: [
+    binary,
+    omap,
+    pairs,
+    set
+  ]
+});
+var _hasOwnProperty$1 = Object.prototype.hasOwnProperty;
+var CONTEXT_FLOW_IN = 1;
+var CONTEXT_FLOW_OUT = 2;
+var CONTEXT_BLOCK_IN = 3;
+var CONTEXT_BLOCK_OUT = 4;
+var CHOMPING_CLIP = 1;
+var CHOMPING_STRIP = 2;
+var CHOMPING_KEEP = 3;
+var PATTERN_NON_PRINTABLE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x84\x86-\x9F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/;
+var PATTERN_NON_ASCII_LINE_BREAKS = /[\x85\u2028\u2029]/;
+var PATTERN_FLOW_INDICATORS = /[,\[\]\{\}]/;
+var PATTERN_TAG_HANDLE = /^(?:!|!!|![a-z\-]+!)$/i;
+var PATTERN_TAG_URI = /^(?:!|[^,\[\]\{\}])(?:%[0-9a-f]{2}|[0-9a-z\-#;\/\?:@&=\+\$,_\.!~\*'\(\)\[\]])*$/i;
+function _class(obj) {
+  return Object.prototype.toString.call(obj);
+}
+function is_EOL(c3) {
+  return c3 === 10 || c3 === 13;
+}
+function is_WHITE_SPACE(c3) {
+  return c3 === 9 || c3 === 32;
+}
+function is_WS_OR_EOL(c3) {
+  return c3 === 9 || c3 === 32 || c3 === 10 || c3 === 13;
+}
+function is_FLOW_INDICATOR(c3) {
+  return c3 === 44 || c3 === 91 || c3 === 93 || c3 === 123 || c3 === 125;
+}
+function fromHexCode(c3) {
+  var lc;
+  if (48 <= c3 && c3 <= 57) {
+    return c3 - 48;
+  }
+  lc = c3 | 32;
+  if (97 <= lc && lc <= 102) {
+    return lc - 97 + 10;
+  }
+  return -1;
+}
+function escapedHexLen(c3) {
+  if (c3 === 120) {
+    return 2;
+  }
+  if (c3 === 117) {
+    return 4;
+  }
+  if (c3 === 85) {
+    return 8;
+  }
+  return 0;
+}
+function fromDecimalCode(c3) {
+  if (48 <= c3 && c3 <= 57) {
+    return c3 - 48;
+  }
+  return -1;
+}
+function simpleEscapeSequence(c3) {
+  return c3 === 48 ? "\0" : c3 === 97 ? "\x07" : c3 === 98 ? "\b" : c3 === 116 ? "	" : c3 === 9 ? "	" : c3 === 110 ? "\n" : c3 === 118 ? "\v" : c3 === 102 ? "\f" : c3 === 114 ? "\r" : c3 === 101 ? "\x1B" : c3 === 32 ? " " : c3 === 34 ? '"' : c3 === 47 ? "/" : c3 === 92 ? "\\" : c3 === 78 ? "\x85" : c3 === 95 ? "\xA0" : c3 === 76 ? "\u2028" : c3 === 80 ? "\u2029" : "";
+}
+function charFromCodepoint(c3) {
+  if (c3 <= 65535) {
+    return String.fromCharCode(c3);
+  }
+  return String.fromCharCode(
+    (c3 - 65536 >> 10) + 55296,
+    (c3 - 65536 & 1023) + 56320
+  );
+}
+function setProperty(object, key, value) {
+  if (key === "__proto__") {
+    Object.defineProperty(object, key, {
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value
+    });
+  } else {
+    object[key] = value;
+  }
+}
+var simpleEscapeCheck = new Array(256);
+var simpleEscapeMap = new Array(256);
+for (i = 0; i < 256; i++) {
+  simpleEscapeCheck[i] = simpleEscapeSequence(i) ? 1 : 0;
+  simpleEscapeMap[i] = simpleEscapeSequence(i);
+}
+var i;
+function State$1(input, options) {
+  this.input = input;
+  this.filename = options["filename"] || null;
+  this.schema = options["schema"] || _default;
+  this.onWarning = options["onWarning"] || null;
+  this.legacy = options["legacy"] || false;
+  this.json = options["json"] || false;
+  this.listener = options["listener"] || null;
+  this.implicitTypes = this.schema.compiledImplicit;
+  this.typeMap = this.schema.compiledTypeMap;
+  this.length = input.length;
+  this.position = 0;
+  this.line = 0;
+  this.lineStart = 0;
+  this.lineIndent = 0;
+  this.firstTabInLine = -1;
+  this.documents = [];
+}
+function generateError(state, message) {
+  var mark = {
+    name: state.filename,
+    buffer: state.input.slice(0, -1),
+    // omit trailing \0
+    position: state.position,
+    line: state.line,
+    column: state.position - state.lineStart
+  };
+  mark.snippet = snippet(mark);
+  return new exception(message, mark);
+}
+function throwError(state, message) {
+  throw generateError(state, message);
+}
+function throwWarning(state, message) {
+  if (state.onWarning) {
+    state.onWarning.call(null, generateError(state, message));
+  }
+}
+var directiveHandlers = {
+  YAML: function handleYamlDirective(state, name2, args) {
+    var match, major, minor;
+    if (state.version !== null) {
+      throwError(state, "duplication of %YAML directive");
+    }
+    if (args.length !== 1) {
+      throwError(state, "YAML directive accepts exactly one argument");
+    }
+    match = /^([0-9]+)\.([0-9]+)$/.exec(args[0]);
+    if (match === null) {
+      throwError(state, "ill-formed argument of the YAML directive");
+    }
+    major = parseInt(match[1], 10);
+    minor = parseInt(match[2], 10);
+    if (major !== 1) {
+      throwError(state, "unacceptable YAML version of the document");
+    }
+    state.version = args[0];
+    state.checkLineBreaks = minor < 2;
+    if (minor !== 1 && minor !== 2) {
+      throwWarning(state, "unsupported YAML version of the document");
+    }
+  },
+  TAG: function handleTagDirective(state, name2, args) {
+    var handle, prefix;
+    if (args.length !== 2) {
+      throwError(state, "TAG directive accepts exactly two arguments");
+    }
+    handle = args[0];
+    prefix = args[1];
+    if (!PATTERN_TAG_HANDLE.test(handle)) {
+      throwError(state, "ill-formed tag handle (first argument) of the TAG directive");
+    }
+    if (_hasOwnProperty$1.call(state.tagMap, handle)) {
+      throwError(state, 'there is a previously declared suffix for "' + handle + '" tag handle');
+    }
+    if (!PATTERN_TAG_URI.test(prefix)) {
+      throwError(state, "ill-formed tag prefix (second argument) of the TAG directive");
+    }
+    try {
+      prefix = decodeURIComponent(prefix);
+    } catch (err) {
+      throwError(state, "tag prefix is malformed: " + prefix);
+    }
+    state.tagMap[handle] = prefix;
+  }
+};
+function captureSegment(state, start, end, checkJson) {
+  var _position, _length, _character, _result;
+  if (start < end) {
+    _result = state.input.slice(start, end);
+    if (checkJson) {
+      for (_position = 0, _length = _result.length; _position < _length; _position += 1) {
+        _character = _result.charCodeAt(_position);
+        if (!(_character === 9 || 32 <= _character && _character <= 1114111)) {
+          throwError(state, "expected valid JSON character");
+        }
+      }
+    } else if (PATTERN_NON_PRINTABLE.test(_result)) {
+      throwError(state, "the stream contains non-printable characters");
+    }
+    state.result += _result;
+  }
+}
+function mergeMappings(state, destination, source, overridableKeys) {
+  var sourceKeys, key, index2, quantity;
+  if (!common.isObject(source)) {
+    throwError(state, "cannot merge mappings; the provided source object is unacceptable");
+  }
+  sourceKeys = Object.keys(source);
+  for (index2 = 0, quantity = sourceKeys.length; index2 < quantity; index2 += 1) {
+    key = sourceKeys[index2];
+    if (!_hasOwnProperty$1.call(destination, key)) {
+      setProperty(destination, key, source[key]);
+      overridableKeys[key] = true;
+    }
+  }
+}
+function storeMappingPair(state, _result, overridableKeys, keyTag, keyNode, valueNode, startLine, startLineStart, startPos) {
+  var index2, quantity;
+  if (Array.isArray(keyNode)) {
+    keyNode = Array.prototype.slice.call(keyNode);
+    for (index2 = 0, quantity = keyNode.length; index2 < quantity; index2 += 1) {
+      if (Array.isArray(keyNode[index2])) {
+        throwError(state, "nested arrays are not supported inside keys");
+      }
+      if (typeof keyNode === "object" && _class(keyNode[index2]) === "[object Object]") {
+        keyNode[index2] = "[object Object]";
+      }
+    }
+  }
+  if (typeof keyNode === "object" && _class(keyNode) === "[object Object]") {
+    keyNode = "[object Object]";
+  }
+  keyNode = String(keyNode);
+  if (_result === null) {
+    _result = {};
+  }
+  if (keyTag === "tag:yaml.org,2002:merge") {
+    if (Array.isArray(valueNode)) {
+      for (index2 = 0, quantity = valueNode.length; index2 < quantity; index2 += 1) {
+        mergeMappings(state, _result, valueNode[index2], overridableKeys);
+      }
+    } else {
+      mergeMappings(state, _result, valueNode, overridableKeys);
+    }
+  } else {
+    if (!state.json && !_hasOwnProperty$1.call(overridableKeys, keyNode) && _hasOwnProperty$1.call(_result, keyNode)) {
+      state.line = startLine || state.line;
+      state.lineStart = startLineStart || state.lineStart;
+      state.position = startPos || state.position;
+      throwError(state, "duplicated mapping key");
+    }
+    setProperty(_result, keyNode, valueNode);
+    delete overridableKeys[keyNode];
+  }
+  return _result;
+}
+function readLineBreak(state) {
+  var ch;
+  ch = state.input.charCodeAt(state.position);
+  if (ch === 10) {
+    state.position++;
+  } else if (ch === 13) {
+    state.position++;
+    if (state.input.charCodeAt(state.position) === 10) {
+      state.position++;
+    }
+  } else {
+    throwError(state, "a line break is expected");
+  }
+  state.line += 1;
+  state.lineStart = state.position;
+  state.firstTabInLine = -1;
+}
+function skipSeparationSpace(state, allowComments, checkIndent) {
+  var lineBreaks = 0, ch = state.input.charCodeAt(state.position);
+  while (ch !== 0) {
+    while (is_WHITE_SPACE(ch)) {
+      if (ch === 9 && state.firstTabInLine === -1) {
+        state.firstTabInLine = state.position;
+      }
+      ch = state.input.charCodeAt(++state.position);
+    }
+    if (allowComments && ch === 35) {
+      do {
+        ch = state.input.charCodeAt(++state.position);
+      } while (ch !== 10 && ch !== 13 && ch !== 0);
+    }
+    if (is_EOL(ch)) {
+      readLineBreak(state);
+      ch = state.input.charCodeAt(state.position);
+      lineBreaks++;
+      state.lineIndent = 0;
+      while (ch === 32) {
+        state.lineIndent++;
+        ch = state.input.charCodeAt(++state.position);
+      }
+    } else {
+      break;
+    }
+  }
+  if (checkIndent !== -1 && lineBreaks !== 0 && state.lineIndent < checkIndent) {
+    throwWarning(state, "deficient indentation");
+  }
+  return lineBreaks;
+}
+function testDocumentSeparator(state) {
+  var _position = state.position, ch;
+  ch = state.input.charCodeAt(_position);
+  if ((ch === 45 || ch === 46) && ch === state.input.charCodeAt(_position + 1) && ch === state.input.charCodeAt(_position + 2)) {
+    _position += 3;
+    ch = state.input.charCodeAt(_position);
+    if (ch === 0 || is_WS_OR_EOL(ch)) {
+      return true;
+    }
+  }
+  return false;
+}
+function writeFoldedLines(state, count) {
+  if (count === 1) {
+    state.result += " ";
+  } else if (count > 1) {
+    state.result += common.repeat("\n", count - 1);
+  }
+}
+function readPlainScalar(state, nodeIndent, withinFlowCollection) {
+  var preceding, following, captureStart, captureEnd, hasPendingContent, _line, _lineStart, _lineIndent, _kind = state.kind, _result = state.result, ch;
+  ch = state.input.charCodeAt(state.position);
+  if (is_WS_OR_EOL(ch) || is_FLOW_INDICATOR(ch) || ch === 35 || ch === 38 || ch === 42 || ch === 33 || ch === 124 || ch === 62 || ch === 39 || ch === 34 || ch === 37 || ch === 64 || ch === 96) {
+    return false;
+  }
+  if (ch === 63 || ch === 45) {
+    following = state.input.charCodeAt(state.position + 1);
+    if (is_WS_OR_EOL(following) || withinFlowCollection && is_FLOW_INDICATOR(following)) {
+      return false;
+    }
+  }
+  state.kind = "scalar";
+  state.result = "";
+  captureStart = captureEnd = state.position;
+  hasPendingContent = false;
+  while (ch !== 0) {
+    if (ch === 58) {
+      following = state.input.charCodeAt(state.position + 1);
+      if (is_WS_OR_EOL(following) || withinFlowCollection && is_FLOW_INDICATOR(following)) {
+        break;
+      }
+    } else if (ch === 35) {
+      preceding = state.input.charCodeAt(state.position - 1);
+      if (is_WS_OR_EOL(preceding)) {
+        break;
+      }
+    } else if (state.position === state.lineStart && testDocumentSeparator(state) || withinFlowCollection && is_FLOW_INDICATOR(ch)) {
+      break;
+    } else if (is_EOL(ch)) {
+      _line = state.line;
+      _lineStart = state.lineStart;
+      _lineIndent = state.lineIndent;
+      skipSeparationSpace(state, false, -1);
+      if (state.lineIndent >= nodeIndent) {
+        hasPendingContent = true;
+        ch = state.input.charCodeAt(state.position);
+        continue;
+      } else {
+        state.position = captureEnd;
+        state.line = _line;
+        state.lineStart = _lineStart;
+        state.lineIndent = _lineIndent;
+        break;
+      }
+    }
+    if (hasPendingContent) {
+      captureSegment(state, captureStart, captureEnd, false);
+      writeFoldedLines(state, state.line - _line);
+      captureStart = captureEnd = state.position;
+      hasPendingContent = false;
+    }
+    if (!is_WHITE_SPACE(ch)) {
+      captureEnd = state.position + 1;
+    }
+    ch = state.input.charCodeAt(++state.position);
+  }
+  captureSegment(state, captureStart, captureEnd, false);
+  if (state.result) {
+    return true;
+  }
+  state.kind = _kind;
+  state.result = _result;
+  return false;
+}
+function readSingleQuotedScalar(state, nodeIndent) {
+  var ch, captureStart, captureEnd;
+  ch = state.input.charCodeAt(state.position);
+  if (ch !== 39) {
+    return false;
+  }
+  state.kind = "scalar";
+  state.result = "";
+  state.position++;
+  captureStart = captureEnd = state.position;
+  while ((ch = state.input.charCodeAt(state.position)) !== 0) {
+    if (ch === 39) {
+      captureSegment(state, captureStart, state.position, true);
+      ch = state.input.charCodeAt(++state.position);
+      if (ch === 39) {
+        captureStart = state.position;
+        state.position++;
+        captureEnd = state.position;
+      } else {
+        return true;
+      }
+    } else if (is_EOL(ch)) {
+      captureSegment(state, captureStart, captureEnd, true);
+      writeFoldedLines(state, skipSeparationSpace(state, false, nodeIndent));
+      captureStart = captureEnd = state.position;
+    } else if (state.position === state.lineStart && testDocumentSeparator(state)) {
+      throwError(state, "unexpected end of the document within a single quoted scalar");
+    } else {
+      state.position++;
+      captureEnd = state.position;
+    }
+  }
+  throwError(state, "unexpected end of the stream within a single quoted scalar");
+}
+function readDoubleQuotedScalar(state, nodeIndent) {
+  var captureStart, captureEnd, hexLength, hexResult, tmp, ch;
+  ch = state.input.charCodeAt(state.position);
+  if (ch !== 34) {
+    return false;
+  }
+  state.kind = "scalar";
+  state.result = "";
+  state.position++;
+  captureStart = captureEnd = state.position;
+  while ((ch = state.input.charCodeAt(state.position)) !== 0) {
+    if (ch === 34) {
+      captureSegment(state, captureStart, state.position, true);
+      state.position++;
+      return true;
+    } else if (ch === 92) {
+      captureSegment(state, captureStart, state.position, true);
+      ch = state.input.charCodeAt(++state.position);
+      if (is_EOL(ch)) {
+        skipSeparationSpace(state, false, nodeIndent);
+      } else if (ch < 256 && simpleEscapeCheck[ch]) {
+        state.result += simpleEscapeMap[ch];
+        state.position++;
+      } else if ((tmp = escapedHexLen(ch)) > 0) {
+        hexLength = tmp;
+        hexResult = 0;
+        for (; hexLength > 0; hexLength--) {
+          ch = state.input.charCodeAt(++state.position);
+          if ((tmp = fromHexCode(ch)) >= 0) {
+            hexResult = (hexResult << 4) + tmp;
+          } else {
+            throwError(state, "expected hexadecimal character");
+          }
+        }
+        state.result += charFromCodepoint(hexResult);
+        state.position++;
+      } else {
+        throwError(state, "unknown escape sequence");
+      }
+      captureStart = captureEnd = state.position;
+    } else if (is_EOL(ch)) {
+      captureSegment(state, captureStart, captureEnd, true);
+      writeFoldedLines(state, skipSeparationSpace(state, false, nodeIndent));
+      captureStart = captureEnd = state.position;
+    } else if (state.position === state.lineStart && testDocumentSeparator(state)) {
+      throwError(state, "unexpected end of the document within a double quoted scalar");
+    } else {
+      state.position++;
+      captureEnd = state.position;
+    }
+  }
+  throwError(state, "unexpected end of the stream within a double quoted scalar");
+}
+function readFlowCollection(state, nodeIndent) {
+  var readNext = true, _line, _lineStart, _pos, _tag = state.tag, _result, _anchor = state.anchor, following, terminator, isPair, isExplicitPair, isMapping, overridableKeys = /* @__PURE__ */ Object.create(null), keyNode, keyTag, valueNode, ch;
+  ch = state.input.charCodeAt(state.position);
+  if (ch === 91) {
+    terminator = 93;
+    isMapping = false;
+    _result = [];
+  } else if (ch === 123) {
+    terminator = 125;
+    isMapping = true;
+    _result = {};
+  } else {
+    return false;
+  }
+  if (state.anchor !== null) {
+    state.anchorMap[state.anchor] = _result;
+  }
+  ch = state.input.charCodeAt(++state.position);
+  while (ch !== 0) {
+    skipSeparationSpace(state, true, nodeIndent);
+    ch = state.input.charCodeAt(state.position);
+    if (ch === terminator) {
+      state.position++;
+      state.tag = _tag;
+      state.anchor = _anchor;
+      state.kind = isMapping ? "mapping" : "sequence";
+      state.result = _result;
+      return true;
+    } else if (!readNext) {
+      throwError(state, "missed comma between flow collection entries");
+    } else if (ch === 44) {
+      throwError(state, "expected the node content, but found ','");
+    }
+    keyTag = keyNode = valueNode = null;
+    isPair = isExplicitPair = false;
+    if (ch === 63) {
+      following = state.input.charCodeAt(state.position + 1);
+      if (is_WS_OR_EOL(following)) {
+        isPair = isExplicitPair = true;
+        state.position++;
+        skipSeparationSpace(state, true, nodeIndent);
+      }
+    }
+    _line = state.line;
+    _lineStart = state.lineStart;
+    _pos = state.position;
+    composeNode(state, nodeIndent, CONTEXT_FLOW_IN, false, true);
+    keyTag = state.tag;
+    keyNode = state.result;
+    skipSeparationSpace(state, true, nodeIndent);
+    ch = state.input.charCodeAt(state.position);
+    if ((isExplicitPair || state.line === _line) && ch === 58) {
+      isPair = true;
+      ch = state.input.charCodeAt(++state.position);
+      skipSeparationSpace(state, true, nodeIndent);
+      composeNode(state, nodeIndent, CONTEXT_FLOW_IN, false, true);
+      valueNode = state.result;
+    }
+    if (isMapping) {
+      storeMappingPair(state, _result, overridableKeys, keyTag, keyNode, valueNode, _line, _lineStart, _pos);
+    } else if (isPair) {
+      _result.push(storeMappingPair(state, null, overridableKeys, keyTag, keyNode, valueNode, _line, _lineStart, _pos));
+    } else {
+      _result.push(keyNode);
+    }
+    skipSeparationSpace(state, true, nodeIndent);
+    ch = state.input.charCodeAt(state.position);
+    if (ch === 44) {
+      readNext = true;
+      ch = state.input.charCodeAt(++state.position);
+    } else {
+      readNext = false;
+    }
+  }
+  throwError(state, "unexpected end of the stream within a flow collection");
+}
+function readBlockScalar(state, nodeIndent) {
+  var captureStart, folding, chomping = CHOMPING_CLIP, didReadContent = false, detectedIndent = false, textIndent = nodeIndent, emptyLines = 0, atMoreIndented = false, tmp, ch;
+  ch = state.input.charCodeAt(state.position);
+  if (ch === 124) {
+    folding = false;
+  } else if (ch === 62) {
+    folding = true;
+  } else {
+    return false;
+  }
+  state.kind = "scalar";
+  state.result = "";
+  while (ch !== 0) {
+    ch = state.input.charCodeAt(++state.position);
+    if (ch === 43 || ch === 45) {
+      if (CHOMPING_CLIP === chomping) {
+        chomping = ch === 43 ? CHOMPING_KEEP : CHOMPING_STRIP;
+      } else {
+        throwError(state, "repeat of a chomping mode identifier");
+      }
+    } else if ((tmp = fromDecimalCode(ch)) >= 0) {
+      if (tmp === 0) {
+        throwError(state, "bad explicit indentation width of a block scalar; it cannot be less than one");
+      } else if (!detectedIndent) {
+        textIndent = nodeIndent + tmp - 1;
+        detectedIndent = true;
+      } else {
+        throwError(state, "repeat of an indentation width identifier");
+      }
+    } else {
+      break;
+    }
+  }
+  if (is_WHITE_SPACE(ch)) {
+    do {
+      ch = state.input.charCodeAt(++state.position);
+    } while (is_WHITE_SPACE(ch));
+    if (ch === 35) {
+      do {
+        ch = state.input.charCodeAt(++state.position);
+      } while (!is_EOL(ch) && ch !== 0);
+    }
+  }
+  while (ch !== 0) {
+    readLineBreak(state);
+    state.lineIndent = 0;
+    ch = state.input.charCodeAt(state.position);
+    while ((!detectedIndent || state.lineIndent < textIndent) && ch === 32) {
+      state.lineIndent++;
+      ch = state.input.charCodeAt(++state.position);
+    }
+    if (!detectedIndent && state.lineIndent > textIndent) {
+      textIndent = state.lineIndent;
+    }
+    if (is_EOL(ch)) {
+      emptyLines++;
+      continue;
+    }
+    if (state.lineIndent < textIndent) {
+      if (chomping === CHOMPING_KEEP) {
+        state.result += common.repeat("\n", didReadContent ? 1 + emptyLines : emptyLines);
+      } else if (chomping === CHOMPING_CLIP) {
+        if (didReadContent) {
+          state.result += "\n";
+        }
+      }
+      break;
+    }
+    if (folding) {
+      if (is_WHITE_SPACE(ch)) {
+        atMoreIndented = true;
+        state.result += common.repeat("\n", didReadContent ? 1 + emptyLines : emptyLines);
+      } else if (atMoreIndented) {
+        atMoreIndented = false;
+        state.result += common.repeat("\n", emptyLines + 1);
+      } else if (emptyLines === 0) {
+        if (didReadContent) {
+          state.result += " ";
+        }
+      } else {
+        state.result += common.repeat("\n", emptyLines);
+      }
+    } else {
+      state.result += common.repeat("\n", didReadContent ? 1 + emptyLines : emptyLines);
+    }
+    didReadContent = true;
+    detectedIndent = true;
+    emptyLines = 0;
+    captureStart = state.position;
+    while (!is_EOL(ch) && ch !== 0) {
+      ch = state.input.charCodeAt(++state.position);
+    }
+    captureSegment(state, captureStart, state.position, false);
+  }
+  return true;
+}
+function readBlockSequence(state, nodeIndent) {
+  var _line, _tag = state.tag, _anchor = state.anchor, _result = [], following, detected = false, ch;
+  if (state.firstTabInLine !== -1) return false;
+  if (state.anchor !== null) {
+    state.anchorMap[state.anchor] = _result;
+  }
+  ch = state.input.charCodeAt(state.position);
+  while (ch !== 0) {
+    if (state.firstTabInLine !== -1) {
+      state.position = state.firstTabInLine;
+      throwError(state, "tab characters must not be used in indentation");
+    }
+    if (ch !== 45) {
+      break;
+    }
+    following = state.input.charCodeAt(state.position + 1);
+    if (!is_WS_OR_EOL(following)) {
+      break;
+    }
+    detected = true;
+    state.position++;
+    if (skipSeparationSpace(state, true, -1)) {
+      if (state.lineIndent <= nodeIndent) {
+        _result.push(null);
+        ch = state.input.charCodeAt(state.position);
+        continue;
+      }
+    }
+    _line = state.line;
+    composeNode(state, nodeIndent, CONTEXT_BLOCK_IN, false, true);
+    _result.push(state.result);
+    skipSeparationSpace(state, true, -1);
+    ch = state.input.charCodeAt(state.position);
+    if ((state.line === _line || state.lineIndent > nodeIndent) && ch !== 0) {
+      throwError(state, "bad indentation of a sequence entry");
+    } else if (state.lineIndent < nodeIndent) {
+      break;
+    }
+  }
+  if (detected) {
+    state.tag = _tag;
+    state.anchor = _anchor;
+    state.kind = "sequence";
+    state.result = _result;
+    return true;
+  }
+  return false;
+}
+function readBlockMapping(state, nodeIndent, flowIndent) {
+  var following, allowCompact, _line, _keyLine, _keyLineStart, _keyPos, _tag = state.tag, _anchor = state.anchor, _result = {}, overridableKeys = /* @__PURE__ */ Object.create(null), keyTag = null, keyNode = null, valueNode = null, atExplicitKey = false, detected = false, ch;
+  if (state.firstTabInLine !== -1) return false;
+  if (state.anchor !== null) {
+    state.anchorMap[state.anchor] = _result;
+  }
+  ch = state.input.charCodeAt(state.position);
+  while (ch !== 0) {
+    if (!atExplicitKey && state.firstTabInLine !== -1) {
+      state.position = state.firstTabInLine;
+      throwError(state, "tab characters must not be used in indentation");
+    }
+    following = state.input.charCodeAt(state.position + 1);
+    _line = state.line;
+    if ((ch === 63 || ch === 58) && is_WS_OR_EOL(following)) {
+      if (ch === 63) {
+        if (atExplicitKey) {
+          storeMappingPair(state, _result, overridableKeys, keyTag, keyNode, null, _keyLine, _keyLineStart, _keyPos);
+          keyTag = keyNode = valueNode = null;
+        }
+        detected = true;
+        atExplicitKey = true;
+        allowCompact = true;
+      } else if (atExplicitKey) {
+        atExplicitKey = false;
+        allowCompact = true;
+      } else {
+        throwError(state, "incomplete explicit mapping pair; a key node is missed; or followed by a non-tabulated empty line");
+      }
+      state.position += 1;
+      ch = following;
+    } else {
+      _keyLine = state.line;
+      _keyLineStart = state.lineStart;
+      _keyPos = state.position;
+      if (!composeNode(state, flowIndent, CONTEXT_FLOW_OUT, false, true)) {
+        break;
+      }
+      if (state.line === _line) {
+        ch = state.input.charCodeAt(state.position);
+        while (is_WHITE_SPACE(ch)) {
+          ch = state.input.charCodeAt(++state.position);
+        }
+        if (ch === 58) {
+          ch = state.input.charCodeAt(++state.position);
+          if (!is_WS_OR_EOL(ch)) {
+            throwError(state, "a whitespace character is expected after the key-value separator within a block mapping");
+          }
+          if (atExplicitKey) {
+            storeMappingPair(state, _result, overridableKeys, keyTag, keyNode, null, _keyLine, _keyLineStart, _keyPos);
+            keyTag = keyNode = valueNode = null;
+          }
+          detected = true;
+          atExplicitKey = false;
+          allowCompact = false;
+          keyTag = state.tag;
+          keyNode = state.result;
+        } else if (detected) {
+          throwError(state, "can not read an implicit mapping pair; a colon is missed");
+        } else {
+          state.tag = _tag;
+          state.anchor = _anchor;
+          return true;
+        }
+      } else if (detected) {
+        throwError(state, "can not read a block mapping entry; a multiline key may not be an implicit key");
+      } else {
+        state.tag = _tag;
+        state.anchor = _anchor;
+        return true;
+      }
+    }
+    if (state.line === _line || state.lineIndent > nodeIndent) {
+      if (atExplicitKey) {
+        _keyLine = state.line;
+        _keyLineStart = state.lineStart;
+        _keyPos = state.position;
+      }
+      if (composeNode(state, nodeIndent, CONTEXT_BLOCK_OUT, true, allowCompact)) {
+        if (atExplicitKey) {
+          keyNode = state.result;
+        } else {
+          valueNode = state.result;
+        }
+      }
+      if (!atExplicitKey) {
+        storeMappingPair(state, _result, overridableKeys, keyTag, keyNode, valueNode, _keyLine, _keyLineStart, _keyPos);
+        keyTag = keyNode = valueNode = null;
+      }
+      skipSeparationSpace(state, true, -1);
+      ch = state.input.charCodeAt(state.position);
+    }
+    if ((state.line === _line || state.lineIndent > nodeIndent) && ch !== 0) {
+      throwError(state, "bad indentation of a mapping entry");
+    } else if (state.lineIndent < nodeIndent) {
+      break;
+    }
+  }
+  if (atExplicitKey) {
+    storeMappingPair(state, _result, overridableKeys, keyTag, keyNode, null, _keyLine, _keyLineStart, _keyPos);
+  }
+  if (detected) {
+    state.tag = _tag;
+    state.anchor = _anchor;
+    state.kind = "mapping";
+    state.result = _result;
+  }
+  return detected;
+}
+function readTagProperty(state) {
+  var _position, isVerbatim = false, isNamed = false, tagHandle, tagName, ch;
+  ch = state.input.charCodeAt(state.position);
+  if (ch !== 33) return false;
+  if (state.tag !== null) {
+    throwError(state, "duplication of a tag property");
+  }
+  ch = state.input.charCodeAt(++state.position);
+  if (ch === 60) {
+    isVerbatim = true;
+    ch = state.input.charCodeAt(++state.position);
+  } else if (ch === 33) {
+    isNamed = true;
+    tagHandle = "!!";
+    ch = state.input.charCodeAt(++state.position);
+  } else {
+    tagHandle = "!";
+  }
+  _position = state.position;
+  if (isVerbatim) {
+    do {
+      ch = state.input.charCodeAt(++state.position);
+    } while (ch !== 0 && ch !== 62);
+    if (state.position < state.length) {
+      tagName = state.input.slice(_position, state.position);
+      ch = state.input.charCodeAt(++state.position);
+    } else {
+      throwError(state, "unexpected end of the stream within a verbatim tag");
+    }
+  } else {
+    while (ch !== 0 && !is_WS_OR_EOL(ch)) {
+      if (ch === 33) {
+        if (!isNamed) {
+          tagHandle = state.input.slice(_position - 1, state.position + 1);
+          if (!PATTERN_TAG_HANDLE.test(tagHandle)) {
+            throwError(state, "named tag handle cannot contain such characters");
+          }
+          isNamed = true;
+          _position = state.position + 1;
+        } else {
+          throwError(state, "tag suffix cannot contain exclamation marks");
+        }
+      }
+      ch = state.input.charCodeAt(++state.position);
+    }
+    tagName = state.input.slice(_position, state.position);
+    if (PATTERN_FLOW_INDICATORS.test(tagName)) {
+      throwError(state, "tag suffix cannot contain flow indicator characters");
+    }
+  }
+  if (tagName && !PATTERN_TAG_URI.test(tagName)) {
+    throwError(state, "tag name cannot contain such characters: " + tagName);
+  }
+  try {
+    tagName = decodeURIComponent(tagName);
+  } catch (err) {
+    throwError(state, "tag name is malformed: " + tagName);
+  }
+  if (isVerbatim) {
+    state.tag = tagName;
+  } else if (_hasOwnProperty$1.call(state.tagMap, tagHandle)) {
+    state.tag = state.tagMap[tagHandle] + tagName;
+  } else if (tagHandle === "!") {
+    state.tag = "!" + tagName;
+  } else if (tagHandle === "!!") {
+    state.tag = "tag:yaml.org,2002:" + tagName;
+  } else {
+    throwError(state, 'undeclared tag handle "' + tagHandle + '"');
+  }
+  return true;
+}
+function readAnchorProperty(state) {
+  var _position, ch;
+  ch = state.input.charCodeAt(state.position);
+  if (ch !== 38) return false;
+  if (state.anchor !== null) {
+    throwError(state, "duplication of an anchor property");
+  }
+  ch = state.input.charCodeAt(++state.position);
+  _position = state.position;
+  while (ch !== 0 && !is_WS_OR_EOL(ch) && !is_FLOW_INDICATOR(ch)) {
+    ch = state.input.charCodeAt(++state.position);
+  }
+  if (state.position === _position) {
+    throwError(state, "name of an anchor node must contain at least one character");
+  }
+  state.anchor = state.input.slice(_position, state.position);
+  return true;
+}
+function readAlias(state) {
+  var _position, alias, ch;
+  ch = state.input.charCodeAt(state.position);
+  if (ch !== 42) return false;
+  ch = state.input.charCodeAt(++state.position);
+  _position = state.position;
+  while (ch !== 0 && !is_WS_OR_EOL(ch) && !is_FLOW_INDICATOR(ch)) {
+    ch = state.input.charCodeAt(++state.position);
+  }
+  if (state.position === _position) {
+    throwError(state, "name of an alias node must contain at least one character");
+  }
+  alias = state.input.slice(_position, state.position);
+  if (!_hasOwnProperty$1.call(state.anchorMap, alias)) {
+    throwError(state, 'unidentified alias "' + alias + '"');
+  }
+  state.result = state.anchorMap[alias];
+  skipSeparationSpace(state, true, -1);
+  return true;
+}
+function composeNode(state, parentIndent, nodeContext, allowToSeek, allowCompact) {
+  var allowBlockStyles, allowBlockScalars, allowBlockCollections, indentStatus = 1, atNewLine = false, hasContent2 = false, typeIndex, typeQuantity, typeList, type2, flowIndent, blockIndent;
+  if (state.listener !== null) {
+    state.listener("open", state);
+  }
+  state.tag = null;
+  state.anchor = null;
+  state.kind = null;
+  state.result = null;
+  allowBlockStyles = allowBlockScalars = allowBlockCollections = CONTEXT_BLOCK_OUT === nodeContext || CONTEXT_BLOCK_IN === nodeContext;
+  if (allowToSeek) {
+    if (skipSeparationSpace(state, true, -1)) {
+      atNewLine = true;
+      if (state.lineIndent > parentIndent) {
+        indentStatus = 1;
+      } else if (state.lineIndent === parentIndent) {
+        indentStatus = 0;
+      } else if (state.lineIndent < parentIndent) {
+        indentStatus = -1;
+      }
+    }
+  }
+  if (indentStatus === 1) {
+    while (readTagProperty(state) || readAnchorProperty(state)) {
+      if (skipSeparationSpace(state, true, -1)) {
+        atNewLine = true;
+        allowBlockCollections = allowBlockStyles;
+        if (state.lineIndent > parentIndent) {
+          indentStatus = 1;
+        } else if (state.lineIndent === parentIndent) {
+          indentStatus = 0;
+        } else if (state.lineIndent < parentIndent) {
+          indentStatus = -1;
+        }
+      } else {
+        allowBlockCollections = false;
+      }
+    }
+  }
+  if (allowBlockCollections) {
+    allowBlockCollections = atNewLine || allowCompact;
+  }
+  if (indentStatus === 1 || CONTEXT_BLOCK_OUT === nodeContext) {
+    if (CONTEXT_FLOW_IN === nodeContext || CONTEXT_FLOW_OUT === nodeContext) {
+      flowIndent = parentIndent;
+    } else {
+      flowIndent = parentIndent + 1;
+    }
+    blockIndent = state.position - state.lineStart;
+    if (indentStatus === 1) {
+      if (allowBlockCollections && (readBlockSequence(state, blockIndent) || readBlockMapping(state, blockIndent, flowIndent)) || readFlowCollection(state, flowIndent)) {
+        hasContent2 = true;
+      } else {
+        if (allowBlockScalars && readBlockScalar(state, flowIndent) || readSingleQuotedScalar(state, flowIndent) || readDoubleQuotedScalar(state, flowIndent)) {
+          hasContent2 = true;
+        } else if (readAlias(state)) {
+          hasContent2 = true;
+          if (state.tag !== null || state.anchor !== null) {
+            throwError(state, "alias node should not have any properties");
+          }
+        } else if (readPlainScalar(state, flowIndent, CONTEXT_FLOW_IN === nodeContext)) {
+          hasContent2 = true;
+          if (state.tag === null) {
+            state.tag = "?";
+          }
+        }
+        if (state.anchor !== null) {
+          state.anchorMap[state.anchor] = state.result;
+        }
+      }
+    } else if (indentStatus === 0) {
+      hasContent2 = allowBlockCollections && readBlockSequence(state, blockIndent);
+    }
+  }
+  if (state.tag === null) {
+    if (state.anchor !== null) {
+      state.anchorMap[state.anchor] = state.result;
+    }
+  } else if (state.tag === "?") {
+    if (state.result !== null && state.kind !== "scalar") {
+      throwError(state, 'unacceptable node kind for !<?> tag; it should be "scalar", not "' + state.kind + '"');
+    }
+    for (typeIndex = 0, typeQuantity = state.implicitTypes.length; typeIndex < typeQuantity; typeIndex += 1) {
+      type2 = state.implicitTypes[typeIndex];
+      if (type2.resolve(state.result)) {
+        state.result = type2.construct(state.result);
+        state.tag = type2.tag;
+        if (state.anchor !== null) {
+          state.anchorMap[state.anchor] = state.result;
+        }
+        break;
+      }
+    }
+  } else if (state.tag !== "!") {
+    if (_hasOwnProperty$1.call(state.typeMap[state.kind || "fallback"], state.tag)) {
+      type2 = state.typeMap[state.kind || "fallback"][state.tag];
+    } else {
+      type2 = null;
+      typeList = state.typeMap.multi[state.kind || "fallback"];
+      for (typeIndex = 0, typeQuantity = typeList.length; typeIndex < typeQuantity; typeIndex += 1) {
+        if (state.tag.slice(0, typeList[typeIndex].tag.length) === typeList[typeIndex].tag) {
+          type2 = typeList[typeIndex];
+          break;
+        }
+      }
+    }
+    if (!type2) {
+      throwError(state, "unknown tag !<" + state.tag + ">");
+    }
+    if (state.result !== null && type2.kind !== state.kind) {
+      throwError(state, "unacceptable node kind for !<" + state.tag + '> tag; it should be "' + type2.kind + '", not "' + state.kind + '"');
+    }
+    if (!type2.resolve(state.result, state.tag)) {
+      throwError(state, "cannot resolve a node with !<" + state.tag + "> explicit tag");
+    } else {
+      state.result = type2.construct(state.result, state.tag);
+      if (state.anchor !== null) {
+        state.anchorMap[state.anchor] = state.result;
+      }
+    }
+  }
+  if (state.listener !== null) {
+    state.listener("close", state);
+  }
+  return state.tag !== null || state.anchor !== null || hasContent2;
+}
+function readDocument(state) {
+  var documentStart = state.position, _position, directiveName, directiveArgs, hasDirectives = false, ch;
+  state.version = null;
+  state.checkLineBreaks = state.legacy;
+  state.tagMap = /* @__PURE__ */ Object.create(null);
+  state.anchorMap = /* @__PURE__ */ Object.create(null);
+  while ((ch = state.input.charCodeAt(state.position)) !== 0) {
+    skipSeparationSpace(state, true, -1);
+    ch = state.input.charCodeAt(state.position);
+    if (state.lineIndent > 0 || ch !== 37) {
+      break;
+    }
+    hasDirectives = true;
+    ch = state.input.charCodeAt(++state.position);
+    _position = state.position;
+    while (ch !== 0 && !is_WS_OR_EOL(ch)) {
+      ch = state.input.charCodeAt(++state.position);
+    }
+    directiveName = state.input.slice(_position, state.position);
+    directiveArgs = [];
+    if (directiveName.length < 1) {
+      throwError(state, "directive name must not be less than one character in length");
+    }
+    while (ch !== 0) {
+      while (is_WHITE_SPACE(ch)) {
+        ch = state.input.charCodeAt(++state.position);
+      }
+      if (ch === 35) {
+        do {
+          ch = state.input.charCodeAt(++state.position);
+        } while (ch !== 0 && !is_EOL(ch));
+        break;
+      }
+      if (is_EOL(ch)) break;
+      _position = state.position;
+      while (ch !== 0 && !is_WS_OR_EOL(ch)) {
+        ch = state.input.charCodeAt(++state.position);
+      }
+      directiveArgs.push(state.input.slice(_position, state.position));
+    }
+    if (ch !== 0) readLineBreak(state);
+    if (_hasOwnProperty$1.call(directiveHandlers, directiveName)) {
+      directiveHandlers[directiveName](state, directiveName, directiveArgs);
+    } else {
+      throwWarning(state, 'unknown document directive "' + directiveName + '"');
+    }
+  }
+  skipSeparationSpace(state, true, -1);
+  if (state.lineIndent === 0 && state.input.charCodeAt(state.position) === 45 && state.input.charCodeAt(state.position + 1) === 45 && state.input.charCodeAt(state.position + 2) === 45) {
+    state.position += 3;
+    skipSeparationSpace(state, true, -1);
+  } else if (hasDirectives) {
+    throwError(state, "directives end mark is expected");
+  }
+  composeNode(state, state.lineIndent - 1, CONTEXT_BLOCK_OUT, false, true);
+  skipSeparationSpace(state, true, -1);
+  if (state.checkLineBreaks && PATTERN_NON_ASCII_LINE_BREAKS.test(state.input.slice(documentStart, state.position))) {
+    throwWarning(state, "non-ASCII line breaks are interpreted as content");
+  }
+  state.documents.push(state.result);
+  if (state.position === state.lineStart && testDocumentSeparator(state)) {
+    if (state.input.charCodeAt(state.position) === 46) {
+      state.position += 3;
+      skipSeparationSpace(state, true, -1);
+    }
+    return;
+  }
+  if (state.position < state.length - 1) {
+    throwError(state, "end of the stream or a document separator is expected");
+  } else {
+    return;
+  }
+}
+function loadDocuments(input, options) {
+  input = String(input);
+  options = options || {};
+  if (input.length !== 0) {
+    if (input.charCodeAt(input.length - 1) !== 10 && input.charCodeAt(input.length - 1) !== 13) {
+      input += "\n";
+    }
+    if (input.charCodeAt(0) === 65279) {
+      input = input.slice(1);
+    }
+  }
+  var state = new State$1(input, options);
+  var nullpos = input.indexOf("\0");
+  if (nullpos !== -1) {
+    state.position = nullpos;
+    throwError(state, "null byte is not allowed in input");
+  }
+  state.input += "\0";
+  while (state.input.charCodeAt(state.position) === 32) {
+    state.lineIndent += 1;
+    state.position += 1;
+  }
+  while (state.position < state.length - 1) {
+    readDocument(state);
+  }
+  return state.documents;
+}
+function loadAll$1(input, iterator, options) {
+  if (iterator !== null && typeof iterator === "object" && typeof options === "undefined") {
+    options = iterator;
+    iterator = null;
+  }
+  var documents = loadDocuments(input, options);
+  if (typeof iterator !== "function") {
+    return documents;
+  }
+  for (var index2 = 0, length = documents.length; index2 < length; index2 += 1) {
+    iterator(documents[index2]);
+  }
+}
+function load$1(input, options) {
+  var documents = loadDocuments(input, options);
+  if (documents.length === 0) {
+    return void 0;
+  } else if (documents.length === 1) {
+    return documents[0];
+  }
+  throw new exception("expected a single document in the stream, but found more");
+}
+var loadAll_1 = loadAll$1;
+var load_1 = load$1;
+var loader = {
+  loadAll: loadAll_1,
+  load: load_1
+};
+var _toString = Object.prototype.toString;
+var _hasOwnProperty = Object.prototype.hasOwnProperty;
+var CHAR_BOM = 65279;
+var CHAR_TAB = 9;
+var CHAR_LINE_FEED = 10;
+var CHAR_CARRIAGE_RETURN = 13;
+var CHAR_SPACE = 32;
+var CHAR_EXCLAMATION = 33;
+var CHAR_DOUBLE_QUOTE = 34;
+var CHAR_SHARP = 35;
+var CHAR_PERCENT = 37;
+var CHAR_AMPERSAND = 38;
+var CHAR_SINGLE_QUOTE = 39;
+var CHAR_ASTERISK = 42;
+var CHAR_COMMA = 44;
+var CHAR_MINUS = 45;
+var CHAR_COLON = 58;
+var CHAR_EQUALS = 61;
+var CHAR_GREATER_THAN = 62;
+var CHAR_QUESTION = 63;
+var CHAR_COMMERCIAL_AT = 64;
+var CHAR_LEFT_SQUARE_BRACKET = 91;
+var CHAR_RIGHT_SQUARE_BRACKET = 93;
+var CHAR_GRAVE_ACCENT = 96;
+var CHAR_LEFT_CURLY_BRACKET = 123;
+var CHAR_VERTICAL_LINE = 124;
+var CHAR_RIGHT_CURLY_BRACKET = 125;
+var ESCAPE_SEQUENCES = {};
+ESCAPE_SEQUENCES[0] = "\\0";
+ESCAPE_SEQUENCES[7] = "\\a";
+ESCAPE_SEQUENCES[8] = "\\b";
+ESCAPE_SEQUENCES[9] = "\\t";
+ESCAPE_SEQUENCES[10] = "\\n";
+ESCAPE_SEQUENCES[11] = "\\v";
+ESCAPE_SEQUENCES[12] = "\\f";
+ESCAPE_SEQUENCES[13] = "\\r";
+ESCAPE_SEQUENCES[27] = "\\e";
+ESCAPE_SEQUENCES[34] = '\\"';
+ESCAPE_SEQUENCES[92] = "\\\\";
+ESCAPE_SEQUENCES[133] = "\\N";
+ESCAPE_SEQUENCES[160] = "\\_";
+ESCAPE_SEQUENCES[8232] = "\\L";
+ESCAPE_SEQUENCES[8233] = "\\P";
+var DEPRECATED_BOOLEANS_SYNTAX = [
+  "y",
+  "Y",
+  "yes",
+  "Yes",
+  "YES",
+  "on",
+  "On",
+  "ON",
+  "n",
+  "N",
+  "no",
+  "No",
+  "NO",
+  "off",
+  "Off",
+  "OFF"
+];
+var DEPRECATED_BASE60_SYNTAX = /^[-+]?[0-9_]+(?::[0-9_]+)+(?:\.[0-9_]*)?$/;
+function compileStyleMap(schema2, map2) {
+  var result, keys, index2, length, tag, style, type2;
+  if (map2 === null) return {};
+  result = {};
+  keys = Object.keys(map2);
+  for (index2 = 0, length = keys.length; index2 < length; index2 += 1) {
+    tag = keys[index2];
+    style = String(map2[tag]);
+    if (tag.slice(0, 2) === "!!") {
+      tag = "tag:yaml.org,2002:" + tag.slice(2);
+    }
+    type2 = schema2.compiledTypeMap["fallback"][tag];
+    if (type2 && _hasOwnProperty.call(type2.styleAliases, style)) {
+      style = type2.styleAliases[style];
+    }
+    result[tag] = style;
+  }
+  return result;
+}
+function encodeHex(character) {
+  var string2, handle, length;
+  string2 = character.toString(16).toUpperCase();
+  if (character <= 255) {
+    handle = "x";
+    length = 2;
+  } else if (character <= 65535) {
+    handle = "u";
+    length = 4;
+  } else if (character <= 4294967295) {
+    handle = "U";
+    length = 8;
+  } else {
+    throw new exception("code point within a string may not be greater than 0xFFFFFFFF");
+  }
+  return "\\" + handle + common.repeat("0", length - string2.length) + string2;
+}
+var QUOTING_TYPE_SINGLE = 1;
+var QUOTING_TYPE_DOUBLE = 2;
+function State(options) {
+  this.schema = options["schema"] || _default;
+  this.indent = Math.max(1, options["indent"] || 2);
+  this.noArrayIndent = options["noArrayIndent"] || false;
+  this.skipInvalid = options["skipInvalid"] || false;
+  this.flowLevel = common.isNothing(options["flowLevel"]) ? -1 : options["flowLevel"];
+  this.styleMap = compileStyleMap(this.schema, options["styles"] || null);
+  this.sortKeys = options["sortKeys"] || false;
+  this.lineWidth = options["lineWidth"] || 80;
+  this.noRefs = options["noRefs"] || false;
+  this.noCompatMode = options["noCompatMode"] || false;
+  this.condenseFlow = options["condenseFlow"] || false;
+  this.quotingType = options["quotingType"] === '"' ? QUOTING_TYPE_DOUBLE : QUOTING_TYPE_SINGLE;
+  this.forceQuotes = options["forceQuotes"] || false;
+  this.replacer = typeof options["replacer"] === "function" ? options["replacer"] : null;
+  this.implicitTypes = this.schema.compiledImplicit;
+  this.explicitTypes = this.schema.compiledExplicit;
+  this.tag = null;
+  this.result = "";
+  this.duplicates = [];
+  this.usedDuplicates = null;
+}
+function indentString(string2, spaces) {
+  var ind = common.repeat(" ", spaces), position = 0, next = -1, result = "", line, length = string2.length;
+  while (position < length) {
+    next = string2.indexOf("\n", position);
+    if (next === -1) {
+      line = string2.slice(position);
+      position = length;
+    } else {
+      line = string2.slice(position, next + 1);
+      position = next + 1;
+    }
+    if (line.length && line !== "\n") result += ind;
+    result += line;
+  }
+  return result;
+}
+function generateNextLine(state, level) {
+  return "\n" + common.repeat(" ", state.indent * level);
+}
+function testImplicitResolving(state, str2) {
+  var index2, length, type2;
+  for (index2 = 0, length = state.implicitTypes.length; index2 < length; index2 += 1) {
+    type2 = state.implicitTypes[index2];
+    if (type2.resolve(str2)) {
+      return true;
+    }
+  }
+  return false;
+}
+function isWhitespace(c3) {
+  return c3 === CHAR_SPACE || c3 === CHAR_TAB;
+}
+function isPrintable(c3) {
+  return 32 <= c3 && c3 <= 126 || 161 <= c3 && c3 <= 55295 && c3 !== 8232 && c3 !== 8233 || 57344 <= c3 && c3 <= 65533 && c3 !== CHAR_BOM || 65536 <= c3 && c3 <= 1114111;
+}
+function isNsCharOrWhitespace(c3) {
+  return isPrintable(c3) && c3 !== CHAR_BOM && c3 !== CHAR_CARRIAGE_RETURN && c3 !== CHAR_LINE_FEED;
+}
+function isPlainSafe(c3, prev, inblock) {
+  var cIsNsCharOrWhitespace = isNsCharOrWhitespace(c3);
+  var cIsNsChar = cIsNsCharOrWhitespace && !isWhitespace(c3);
+  return (
+    // ns-plain-safe
+    (inblock ? (
+      // c = flow-in
+      cIsNsCharOrWhitespace
+    ) : cIsNsCharOrWhitespace && c3 !== CHAR_COMMA && c3 !== CHAR_LEFT_SQUARE_BRACKET && c3 !== CHAR_RIGHT_SQUARE_BRACKET && c3 !== CHAR_LEFT_CURLY_BRACKET && c3 !== CHAR_RIGHT_CURLY_BRACKET) && c3 !== CHAR_SHARP && !(prev === CHAR_COLON && !cIsNsChar) || isNsCharOrWhitespace(prev) && !isWhitespace(prev) && c3 === CHAR_SHARP || prev === CHAR_COLON && cIsNsChar
+  );
+}
+function isPlainSafeFirst(c3) {
+  return isPrintable(c3) && c3 !== CHAR_BOM && !isWhitespace(c3) && c3 !== CHAR_MINUS && c3 !== CHAR_QUESTION && c3 !== CHAR_COLON && c3 !== CHAR_COMMA && c3 !== CHAR_LEFT_SQUARE_BRACKET && c3 !== CHAR_RIGHT_SQUARE_BRACKET && c3 !== CHAR_LEFT_CURLY_BRACKET && c3 !== CHAR_RIGHT_CURLY_BRACKET && c3 !== CHAR_SHARP && c3 !== CHAR_AMPERSAND && c3 !== CHAR_ASTERISK && c3 !== CHAR_EXCLAMATION && c3 !== CHAR_VERTICAL_LINE && c3 !== CHAR_EQUALS && c3 !== CHAR_GREATER_THAN && c3 !== CHAR_SINGLE_QUOTE && c3 !== CHAR_DOUBLE_QUOTE && c3 !== CHAR_PERCENT && c3 !== CHAR_COMMERCIAL_AT && c3 !== CHAR_GRAVE_ACCENT;
+}
+function isPlainSafeLast(c3) {
+  return !isWhitespace(c3) && c3 !== CHAR_COLON;
+}
+function codePointAt(string2, pos) {
+  var first = string2.charCodeAt(pos), second;
+  if (first >= 55296 && first <= 56319 && pos + 1 < string2.length) {
+    second = string2.charCodeAt(pos + 1);
+    if (second >= 56320 && second <= 57343) {
+      return (first - 55296) * 1024 + second - 56320 + 65536;
+    }
+  }
+  return first;
+}
+function needIndentIndicator(string2) {
+  var leadingSpaceRe = /^\n* /;
+  return leadingSpaceRe.test(string2);
+}
+var STYLE_PLAIN = 1;
+var STYLE_SINGLE = 2;
+var STYLE_LITERAL = 3;
+var STYLE_FOLDED = 4;
+var STYLE_DOUBLE = 5;
+function chooseScalarStyle(string2, singleLineOnly, indentPerLevel, lineWidth, testAmbiguousType, quotingType, forceQuotes, inblock) {
+  var i3;
+  var char = 0;
+  var prevChar = null;
+  var hasLineBreak = false;
+  var hasFoldableLine = false;
+  var shouldTrackWidth = lineWidth !== -1;
+  var previousLineBreak = -1;
+  var plain = isPlainSafeFirst(codePointAt(string2, 0)) && isPlainSafeLast(codePointAt(string2, string2.length - 1));
+  if (singleLineOnly || forceQuotes) {
+    for (i3 = 0; i3 < string2.length; char >= 65536 ? i3 += 2 : i3++) {
+      char = codePointAt(string2, i3);
+      if (!isPrintable(char)) {
+        return STYLE_DOUBLE;
+      }
+      plain = plain && isPlainSafe(char, prevChar, inblock);
+      prevChar = char;
+    }
+  } else {
+    for (i3 = 0; i3 < string2.length; char >= 65536 ? i3 += 2 : i3++) {
+      char = codePointAt(string2, i3);
+      if (char === CHAR_LINE_FEED) {
+        hasLineBreak = true;
+        if (shouldTrackWidth) {
+          hasFoldableLine = hasFoldableLine || // Foldable line = too long, and not more-indented.
+          i3 - previousLineBreak - 1 > lineWidth && string2[previousLineBreak + 1] !== " ";
+          previousLineBreak = i3;
+        }
+      } else if (!isPrintable(char)) {
+        return STYLE_DOUBLE;
+      }
+      plain = plain && isPlainSafe(char, prevChar, inblock);
+      prevChar = char;
+    }
+    hasFoldableLine = hasFoldableLine || shouldTrackWidth && (i3 - previousLineBreak - 1 > lineWidth && string2[previousLineBreak + 1] !== " ");
+  }
+  if (!hasLineBreak && !hasFoldableLine) {
+    if (plain && !forceQuotes && !testAmbiguousType(string2)) {
+      return STYLE_PLAIN;
+    }
+    return quotingType === QUOTING_TYPE_DOUBLE ? STYLE_DOUBLE : STYLE_SINGLE;
+  }
+  if (indentPerLevel > 9 && needIndentIndicator(string2)) {
+    return STYLE_DOUBLE;
+  }
+  if (!forceQuotes) {
+    return hasFoldableLine ? STYLE_FOLDED : STYLE_LITERAL;
+  }
+  return quotingType === QUOTING_TYPE_DOUBLE ? STYLE_DOUBLE : STYLE_SINGLE;
+}
+function writeScalar(state, string2, level, iskey, inblock) {
+  state.dump = (function() {
+    if (string2.length === 0) {
+      return state.quotingType === QUOTING_TYPE_DOUBLE ? '""' : "''";
+    }
+    if (!state.noCompatMode) {
+      if (DEPRECATED_BOOLEANS_SYNTAX.indexOf(string2) !== -1 || DEPRECATED_BASE60_SYNTAX.test(string2)) {
+        return state.quotingType === QUOTING_TYPE_DOUBLE ? '"' + string2 + '"' : "'" + string2 + "'";
+      }
+    }
+    var indent = state.indent * Math.max(1, level);
+    var lineWidth = state.lineWidth === -1 ? -1 : Math.max(Math.min(state.lineWidth, 40), state.lineWidth - indent);
+    var singleLineOnly = iskey || state.flowLevel > -1 && level >= state.flowLevel;
+    function testAmbiguity(string3) {
+      return testImplicitResolving(state, string3);
+    }
+    switch (chooseScalarStyle(
+      string2,
+      singleLineOnly,
+      state.indent,
+      lineWidth,
+      testAmbiguity,
+      state.quotingType,
+      state.forceQuotes && !iskey,
+      inblock
+    )) {
+      case STYLE_PLAIN:
+        return string2;
+      case STYLE_SINGLE:
+        return "'" + string2.replace(/'/g, "''") + "'";
+      case STYLE_LITERAL:
+        return "|" + blockHeader(string2, state.indent) + dropEndingNewline(indentString(string2, indent));
+      case STYLE_FOLDED:
+        return ">" + blockHeader(string2, state.indent) + dropEndingNewline(indentString(foldString(string2, lineWidth), indent));
+      case STYLE_DOUBLE:
+        return '"' + escapeString(string2) + '"';
+      default:
+        throw new exception("impossible error: invalid scalar style");
+    }
+  })();
+}
+function blockHeader(string2, indentPerLevel) {
+  var indentIndicator = needIndentIndicator(string2) ? String(indentPerLevel) : "";
+  var clip2 = string2[string2.length - 1] === "\n";
+  var keep = clip2 && (string2[string2.length - 2] === "\n" || string2 === "\n");
+  var chomp = keep ? "+" : clip2 ? "" : "-";
+  return indentIndicator + chomp + "\n";
+}
+function dropEndingNewline(string2) {
+  return string2[string2.length - 1] === "\n" ? string2.slice(0, -1) : string2;
+}
+function foldString(string2, width) {
+  var lineRe = /(\n+)([^\n]*)/g;
+  var result = (function() {
+    var nextLF = string2.indexOf("\n");
+    nextLF = nextLF !== -1 ? nextLF : string2.length;
+    lineRe.lastIndex = nextLF;
+    return foldLine(string2.slice(0, nextLF), width);
+  })();
+  var prevMoreIndented = string2[0] === "\n" || string2[0] === " ";
+  var moreIndented;
+  var match;
+  while (match = lineRe.exec(string2)) {
+    var prefix = match[1], line = match[2];
+    moreIndented = line[0] === " ";
+    result += prefix + (!prevMoreIndented && !moreIndented && line !== "" ? "\n" : "") + foldLine(line, width);
+    prevMoreIndented = moreIndented;
+  }
+  return result;
+}
+function foldLine(line, width) {
+  if (line === "" || line[0] === " ") return line;
+  var breakRe = / [^ ]/g;
+  var match;
+  var start = 0, end, curr = 0, next = 0;
+  var result = "";
+  while (match = breakRe.exec(line)) {
+    next = match.index;
+    if (next - start > width) {
+      end = curr > start ? curr : next;
+      result += "\n" + line.slice(start, end);
+      start = end + 1;
+    }
+    curr = next;
+  }
+  result += "\n";
+  if (line.length - start > width && curr > start) {
+    result += line.slice(start, curr) + "\n" + line.slice(curr + 1);
+  } else {
+    result += line.slice(start);
+  }
+  return result.slice(1);
+}
+function escapeString(string2) {
+  var result = "";
+  var char = 0;
+  var escapeSeq;
+  for (var i3 = 0; i3 < string2.length; char >= 65536 ? i3 += 2 : i3++) {
+    char = codePointAt(string2, i3);
+    escapeSeq = ESCAPE_SEQUENCES[char];
+    if (!escapeSeq && isPrintable(char)) {
+      result += string2[i3];
+      if (char >= 65536) result += string2[i3 + 1];
+    } else {
+      result += escapeSeq || encodeHex(char);
+    }
+  }
+  return result;
+}
+function writeFlowSequence(state, level, object) {
+  var _result = "", _tag = state.tag, index2, length, value;
+  for (index2 = 0, length = object.length; index2 < length; index2 += 1) {
+    value = object[index2];
+    if (state.replacer) {
+      value = state.replacer.call(object, String(index2), value);
+    }
+    if (writeNode(state, level, value, false, false) || typeof value === "undefined" && writeNode(state, level, null, false, false)) {
+      if (_result !== "") _result += "," + (!state.condenseFlow ? " " : "");
+      _result += state.dump;
+    }
+  }
+  state.tag = _tag;
+  state.dump = "[" + _result + "]";
+}
+function writeBlockSequence(state, level, object, compact) {
+  var _result = "", _tag = state.tag, index2, length, value;
+  for (index2 = 0, length = object.length; index2 < length; index2 += 1) {
+    value = object[index2];
+    if (state.replacer) {
+      value = state.replacer.call(object, String(index2), value);
+    }
+    if (writeNode(state, level + 1, value, true, true, false, true) || typeof value === "undefined" && writeNode(state, level + 1, null, true, true, false, true)) {
+      if (!compact || _result !== "") {
+        _result += generateNextLine(state, level);
+      }
+      if (state.dump && CHAR_LINE_FEED === state.dump.charCodeAt(0)) {
+        _result += "-";
+      } else {
+        _result += "- ";
+      }
+      _result += state.dump;
+    }
+  }
+  state.tag = _tag;
+  state.dump = _result || "[]";
+}
+function writeFlowMapping(state, level, object) {
+  var _result = "", _tag = state.tag, objectKeyList = Object.keys(object), index2, length, objectKey, objectValue, pairBuffer;
+  for (index2 = 0, length = objectKeyList.length; index2 < length; index2 += 1) {
+    pairBuffer = "";
+    if (_result !== "") pairBuffer += ", ";
+    if (state.condenseFlow) pairBuffer += '"';
+    objectKey = objectKeyList[index2];
+    objectValue = object[objectKey];
+    if (state.replacer) {
+      objectValue = state.replacer.call(object, objectKey, objectValue);
+    }
+    if (!writeNode(state, level, objectKey, false, false)) {
+      continue;
+    }
+    if (state.dump.length > 1024) pairBuffer += "? ";
+    pairBuffer += state.dump + (state.condenseFlow ? '"' : "") + ":" + (state.condenseFlow ? "" : " ");
+    if (!writeNode(state, level, objectValue, false, false)) {
+      continue;
+    }
+    pairBuffer += state.dump;
+    _result += pairBuffer;
+  }
+  state.tag = _tag;
+  state.dump = "{" + _result + "}";
+}
+function writeBlockMapping(state, level, object, compact) {
+  var _result = "", _tag = state.tag, objectKeyList = Object.keys(object), index2, length, objectKey, objectValue, explicitPair, pairBuffer;
+  if (state.sortKeys === true) {
+    objectKeyList.sort();
+  } else if (typeof state.sortKeys === "function") {
+    objectKeyList.sort(state.sortKeys);
+  } else if (state.sortKeys) {
+    throw new exception("sortKeys must be a boolean or a function");
+  }
+  for (index2 = 0, length = objectKeyList.length; index2 < length; index2 += 1) {
+    pairBuffer = "";
+    if (!compact || _result !== "") {
+      pairBuffer += generateNextLine(state, level);
+    }
+    objectKey = objectKeyList[index2];
+    objectValue = object[objectKey];
+    if (state.replacer) {
+      objectValue = state.replacer.call(object, objectKey, objectValue);
+    }
+    if (!writeNode(state, level + 1, objectKey, true, true, true)) {
+      continue;
+    }
+    explicitPair = state.tag !== null && state.tag !== "?" || state.dump && state.dump.length > 1024;
+    if (explicitPair) {
+      if (state.dump && CHAR_LINE_FEED === state.dump.charCodeAt(0)) {
+        pairBuffer += "?";
+      } else {
+        pairBuffer += "? ";
+      }
+    }
+    pairBuffer += state.dump;
+    if (explicitPair) {
+      pairBuffer += generateNextLine(state, level);
+    }
+    if (!writeNode(state, level + 1, objectValue, true, explicitPair)) {
+      continue;
+    }
+    if (state.dump && CHAR_LINE_FEED === state.dump.charCodeAt(0)) {
+      pairBuffer += ":";
+    } else {
+      pairBuffer += ": ";
+    }
+    pairBuffer += state.dump;
+    _result += pairBuffer;
+  }
+  state.tag = _tag;
+  state.dump = _result || "{}";
+}
+function detectType(state, object, explicit) {
+  var _result, typeList, index2, length, type2, style;
+  typeList = explicit ? state.explicitTypes : state.implicitTypes;
+  for (index2 = 0, length = typeList.length; index2 < length; index2 += 1) {
+    type2 = typeList[index2];
+    if ((type2.instanceOf || type2.predicate) && (!type2.instanceOf || typeof object === "object" && object instanceof type2.instanceOf) && (!type2.predicate || type2.predicate(object))) {
+      if (explicit) {
+        if (type2.multi && type2.representName) {
+          state.tag = type2.representName(object);
+        } else {
+          state.tag = type2.tag;
+        }
+      } else {
+        state.tag = "?";
+      }
+      if (type2.represent) {
+        style = state.styleMap[type2.tag] || type2.defaultStyle;
+        if (_toString.call(type2.represent) === "[object Function]") {
+          _result = type2.represent(object, style);
+        } else if (_hasOwnProperty.call(type2.represent, style)) {
+          _result = type2.represent[style](object, style);
+        } else {
+          throw new exception("!<" + type2.tag + '> tag resolver accepts not "' + style + '" style');
+        }
+        state.dump = _result;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+function writeNode(state, level, object, block, compact, iskey, isblockseq) {
+  state.tag = null;
+  state.dump = object;
+  if (!detectType(state, object, false)) {
+    detectType(state, object, true);
+  }
+  var type2 = _toString.call(state.dump);
+  var inblock = block;
+  var tagStr;
+  if (block) {
+    block = state.flowLevel < 0 || state.flowLevel > level;
+  }
+  var objectOrArray = type2 === "[object Object]" || type2 === "[object Array]", duplicateIndex, duplicate;
+  if (objectOrArray) {
+    duplicateIndex = state.duplicates.indexOf(object);
+    duplicate = duplicateIndex !== -1;
+  }
+  if (state.tag !== null && state.tag !== "?" || duplicate || state.indent !== 2 && level > 0) {
+    compact = false;
+  }
+  if (duplicate && state.usedDuplicates[duplicateIndex]) {
+    state.dump = "*ref_" + duplicateIndex;
+  } else {
+    if (objectOrArray && duplicate && !state.usedDuplicates[duplicateIndex]) {
+      state.usedDuplicates[duplicateIndex] = true;
+    }
+    if (type2 === "[object Object]") {
+      if (block && Object.keys(state.dump).length !== 0) {
+        writeBlockMapping(state, level, state.dump, compact);
+        if (duplicate) {
+          state.dump = "&ref_" + duplicateIndex + state.dump;
+        }
+      } else {
+        writeFlowMapping(state, level, state.dump);
+        if (duplicate) {
+          state.dump = "&ref_" + duplicateIndex + " " + state.dump;
+        }
+      }
+    } else if (type2 === "[object Array]") {
+      if (block && state.dump.length !== 0) {
+        if (state.noArrayIndent && !isblockseq && level > 0) {
+          writeBlockSequence(state, level - 1, state.dump, compact);
+        } else {
+          writeBlockSequence(state, level, state.dump, compact);
+        }
+        if (duplicate) {
+          state.dump = "&ref_" + duplicateIndex + state.dump;
+        }
+      } else {
+        writeFlowSequence(state, level, state.dump);
+        if (duplicate) {
+          state.dump = "&ref_" + duplicateIndex + " " + state.dump;
+        }
+      }
+    } else if (type2 === "[object String]") {
+      if (state.tag !== "?") {
+        writeScalar(state, state.dump, level, iskey, inblock);
+      }
+    } else if (type2 === "[object Undefined]") {
+      return false;
+    } else {
+      if (state.skipInvalid) return false;
+      throw new exception("unacceptable kind of an object to dump " + type2);
+    }
+    if (state.tag !== null && state.tag !== "?") {
+      tagStr = encodeURI(
+        state.tag[0] === "!" ? state.tag.slice(1) : state.tag
+      ).replace(/!/g, "%21");
+      if (state.tag[0] === "!") {
+        tagStr = "!" + tagStr;
+      } else if (tagStr.slice(0, 18) === "tag:yaml.org,2002:") {
+        tagStr = "!!" + tagStr.slice(18);
+      } else {
+        tagStr = "!<" + tagStr + ">";
+      }
+      state.dump = tagStr + " " + state.dump;
+    }
+  }
+  return true;
+}
+function getDuplicateReferences(object, state) {
+  var objects = [], duplicatesIndexes = [], index2, length;
+  inspectNode(object, objects, duplicatesIndexes);
+  for (index2 = 0, length = duplicatesIndexes.length; index2 < length; index2 += 1) {
+    state.duplicates.push(objects[duplicatesIndexes[index2]]);
+  }
+  state.usedDuplicates = new Array(length);
+}
+function inspectNode(object, objects, duplicatesIndexes) {
+  var objectKeyList, index2, length;
+  if (object !== null && typeof object === "object") {
+    index2 = objects.indexOf(object);
+    if (index2 !== -1) {
+      if (duplicatesIndexes.indexOf(index2) === -1) {
+        duplicatesIndexes.push(index2);
+      }
+    } else {
+      objects.push(object);
+      if (Array.isArray(object)) {
+        for (index2 = 0, length = object.length; index2 < length; index2 += 1) {
+          inspectNode(object[index2], objects, duplicatesIndexes);
+        }
+      } else {
+        objectKeyList = Object.keys(object);
+        for (index2 = 0, length = objectKeyList.length; index2 < length; index2 += 1) {
+          inspectNode(object[objectKeyList[index2]], objects, duplicatesIndexes);
+        }
+      }
+    }
+  }
+}
+function dump$1(input, options) {
+  options = options || {};
+  var state = new State(options);
+  if (!state.noRefs) getDuplicateReferences(input, state);
+  var value = input;
+  if (state.replacer) {
+    value = state.replacer.call({ "": value }, "", value);
+  }
+  if (writeNode(state, 0, value, true, true)) return state.dump + "\n";
+  return "";
+}
+var dump_1 = dump$1;
+var dumper = {
+  dump: dump_1
+};
+function renamed(from, to) {
+  return function() {
+    throw new Error("Function yaml." + from + " is removed in js-yaml 4. Use yaml." + to + " instead, which is now safe by default.");
+  };
+}
+var load = loader.load;
+var loadAll = loader.loadAll;
+var dump = dumper.dump;
+var safeLoad = renamed("safeLoad", "load");
+var safeLoadAll = renamed("safeLoadAll", "loadAll");
+var safeDump = renamed("safeDump", "dump");
+
+// src/skills.ts
+var SKILL_PREFIX = "skill:";
+var EXCLUDED_SKILL_DIRS = [".archive", ".curator_backups", ".hub", ".locks", "node_modules", "venv", "site-packages", "__pycache__"];
+var isExcludedSkillPath = (path) => normalizeSlashes(path).split("/").some((part) => EXCLUDED_SKILL_DIRS.includes(part.toLowerCase()));
+var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var FRONTMATTER2 = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+function parseSkillFrontmatter(text) {
+  const clean = text.replace(/^\uFEFF/, "");
+  const match = FRONTMATTER2.exec(clean);
+  if (!match) {
+    return { body: clean, fields: {} };
+  }
+  const body = clean.slice(match[0].length);
+  try {
+    const parsed = load(match[1]);
+    return { body, fields: isRecord(parsed) ? parsed : {} };
+  } catch {
+    const fields = {};
+    for (const line of match[1].split(/\r?\n/)) {
+      const at = line.indexOf(":");
+      if (at >= 0) {
+        fields[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+      }
+    }
+    return { body, fields };
+  }
+}
+function field(fields, key) {
+  const top2 = fields[key];
+  if (top2 && !(Array.isArray(top2) && top2.length === 0)) {
+    return top2;
+  }
+  const meta2 = fields.metadata;
+  const hermes = isRecord(meta2) ? meta2.hermes : void 0;
+  return isRecord(hermes) ? hermes[key] : void 0;
+}
+function stringList(raw) {
+  const items = typeof raw === "string" ? raw.replace(/^\[|\]$/g, "").split(",") : Array.isArray(raw) ? raw : [];
+  return items.filter((item) => typeof item === "string" || typeof item === "number").map((item) => String(item).trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+}
+var scalar = (raw) => typeof raw === "string" || typeof raw === "number" ? String(raw).trim() : "";
+var WINDOWS_MD = /(?<![A-Za-z])[A-Za-z]:[\\/]+[^\r\n"'`<>|*?:]*?\.md(?![\w-])/gi;
+function extractMdPaths(text) {
+  return [...new Set([...text.matchAll(WINDOWS_MD)].map((match) => normalizeSlashes(match[0]).replace(/\/{2,}/g, "/")))];
+}
+function parseSkill(doc2) {
+  const { body, fields } = parseSkillFrontmatter(doc2.text);
+  const name2 = scalar(fields.name) || doc2.dir;
+  const category = doc2.category || "general";
+  return {
+    category,
+    description: scalar(fields.description),
+    id: `${SKILL_PREFIX}${category}/${name2}`,
+    links: extractWikilinks(body),
+    name: name2,
+    paths: extractMdPaths(body),
+    related: stringList(field(fields, "related_skills")),
+    tags: [...new Set(stringList(field(fields, "tags")).map((tag) => tag.replace(/^#/, "").toLowerCase()))]
+  };
+}
+function indexSkills(docs) {
+  const byId = /* @__PURE__ */ new Map();
+  for (const doc2 of docs) {
+    const skill = parseSkill(doc2);
+    if (!byId.has(skill.id)) {
+      byId.set(skill.id, skill);
+    }
+  }
+  return [...byId.values()].sort((a3, b) => a3.id.localeCompare(b.id));
+}
+var pairKey = (a3, b) => a3 < b ? `${a3}\0${b}` : `${b}\0${a3}`;
+function relatedEdges(skills) {
+  const byName = /* @__PURE__ */ new Map();
+  for (const skill of skills) {
+    if (!byName.has(skill.name)) {
+      byName.set(skill.name, skill.id);
+    }
+  }
+  const dangling = /* @__PURE__ */ new Map();
+  const edges = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const skill of skills) {
+    for (const name2 of new Set(skill.related)) {
+      if (name2 === skill.name) {
+        continue;
+      }
+      const target = byName.get(name2);
+      if (!target) {
+        dangling.set(skill.id, [...dangling.get(skill.id) ?? [], name2]);
+        continue;
+      }
+      const key = pairKey(skill.id, target);
+      if (target !== skill.id && !seen.has(key)) {
+        seen.add(key);
+        edges.push({ kind: "related", source: skill.id, target });
+      }
+    }
+  }
+  return { dangling, edges };
+}
+function vaultRelOfPath(path, vaultRoot) {
+  const name2 = normalizeSlashes(vaultRoot).replace(/\/+$/, "").split("/").pop()?.toLowerCase();
+  if (!name2) {
+    return null;
+  }
+  const parts = normalizeSlashes(path).split("/");
+  const at = parts.map((part) => part.toLowerCase()).lastIndexOf(name2);
+  return at < 0 || at === parts.length - 1 ? null : parts.slice(at + 1).join("/");
+}
+function noteEdges(skill, resolve, relsByLower, vaultRoot) {
+  const targets = /* @__PURE__ */ new Map();
+  const unresolvedLinks = /* @__PURE__ */ new Set();
+  const unresolvedPaths = /* @__PURE__ */ new Set();
+  for (const link of skill.links) {
+    const rel = resolve(link);
+    if (rel) {
+      targets.set(rel, "link");
+    } else {
+      unresolvedLinks.add(link);
+    }
+  }
+  for (const path of skill.paths) {
+    const inVault = vaultRelOfPath(path, vaultRoot);
+    if (inVault === null) {
+      continue;
+    }
+    const rel = relsByLower.get(inVault.toLowerCase());
+    if (!rel) {
+      unresolvedPaths.add(path);
+    } else if (!targets.has(rel)) {
+      targets.set(rel, "path");
+    }
+  }
+  return {
+    edges: [...targets].map(([target, kind]) => ({ kind, source: skill.id, target })),
+    unresolvedLinks: [...unresolvedLinks],
+    unresolvedPaths: [...unresolvedPaths]
+  };
+}
+function buildViewGraph(vault, skills, mode, vaultRoot) {
+  if (mode === "notes") {
+    return vault;
+  }
+  const related = relatedEdges(skills);
+  const rels = vault.nodes.map((node) => node.id);
+  const resolve = linkResolver(rels);
+  const relsByLower = new Map(rels.map((rel) => [rel.toLowerCase(), rel]));
+  const toNotes = skills.map((skill) => noteEdges(skill, resolve, relsByLower, vaultRoot));
+  const skillEdges = mode === "both" ? [...related.edges, ...toNotes.flatMap((item) => item.edges)] : related.edges;
+  const edges = mode === "both" ? [...vault.edges, ...skillEdges] : skillEdges;
+  const degree = /* @__PURE__ */ new Map();
+  for (const { source, target } of skillEdges) {
+    degree.set(source, (degree.get(source) ?? 0) + 1);
+    degree.set(target, (degree.get(target) ?? 0) + 1);
+  }
+  const skillNodes = skills.map((skill, index2) => ({
+    degree: degree.get(skill.id) ?? 0,
+    description: skill.description,
+    dir: `${SKILL_PREFIX}${skill.category}`,
+    folder: `${SKILL_PREFIX}${skill.category}`,
+    id: skill.id,
+    kind: "skill",
+    tags: skill.tags,
+    title: skill.name,
+    unresolved: {
+      links: toNotes[index2].unresolvedLinks,
+      paths: toNotes[index2].unresolvedPaths,
+      related: related.dangling.get(skill.id) ?? []
+    }
+  }));
+  const noteNodes = mode === "both" ? vault.nodes.map((node) => degree.has(node.id) ? { ...node, degree: node.degree + degree.get(node.id) } : node) : [];
+  return { edges, nodes: [...noteNodes, ...skillNodes] };
+}
+var SKILL_HUES = [205, 25, 135, 285, 50, 340, 170, 250, 0, 90, 315, 225];
+function skillHues(folders) {
+  const categories = folders.filter((folder) => folder.startsWith(SKILL_PREFIX)).sort();
+  return new Map(categories.map((folder, index2) => [folder, SKILL_HUES[index2 % SKILL_HUES.length]]));
+}
+
+// src/skill-store.ts
+var FOLDER_CONCURRENCY = 8;
+var BACKEND_CONCURRENCY = 2;
+var SKILLS_UNAVAILABLE = "unavailable";
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const at = next++;
+        out[at] = await fn(items[at]);
+      }
+    })
+  );
+  return out;
+}
+var collect = (found) => {
+  const docs = found.filter((doc2) => doc2 !== null);
+  return { docs, failed: found.length - docs.length };
+};
+async function loadFromHermes(catalog) {
+  const rows = (await catalog.list()).filter((row) => !isExcludedSkillPath(row.path ?? ""));
+  const found = await mapLimit(rows, BACKEND_CONCURRENCY, async (row) => {
+    const parts = (row.path ?? "").split(/[\\/]+/).filter(Boolean);
+    const dir = parts[parts.length - 1] ?? row.name;
+    for (const id of parts.length > 1 ? [parts.slice(-2).join("/"), row.name] : [row.name]) {
+      try {
+        const res = await catalog.detail(id);
+        if (res.ok && typeof res.content === "string") {
+          return { category: row.category ?? "", dir, text: res.content };
+        }
+      } catch {
+      }
+    }
+    return null;
+  });
+  return collect(found);
+}
+async function loadFromFolder(fs, root) {
+  const scan = await scanVault(fs, root, EXCLUDED_SKILL_DIRS);
+  if (!scan.ok) {
+    throw new Error(scan.error);
+  }
+  const rootName = root.split(/[\\/]+/).filter(Boolean).pop() ?? "";
+  const found = await mapLimit(
+    scan.notes.filter((note) => /(^|\/)SKILL\.md$/i.test(note.rel)),
+    FOLDER_CONCURRENCY,
+    async (note) => {
+      const res = await readNote(fs, note.path);
+      const parts = note.rel.split("/");
+      return res.ok ? { category: parts.length >= 3 ? parts[0] : "", dir: parts[parts.length - 2] ?? rootName, text: res.text } : null;
+    }
+  );
+  return collect(found);
+}
+var IDLE = { failed: 0, skills: [], status: "idle" };
+var SkillStore = class {
+  constructor(fs, prefs, catalog) {
+    this.fs = fs;
+    this.prefs = prefs;
+    this.catalog = catalog;
+  }
+  fs;
+  prefs;
+  catalog;
+  state = IDLE;
+  listeners = /* @__PURE__ */ new Set();
+  token = 0;
+  loadedRoot = null;
+  subscribe = (listener) => {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  };
+  get = () => this.state;
+  patch(next) {
+    this.state = next;
+    this.listeners.forEach((listener) => listener());
+  }
+  /** Load unless the current folder is already loaded (or loading); `force` reads again. */
+  async load(force = false) {
+    const root = this.prefs.get().skillsRoot;
+    if (!force && root === this.loadedRoot) {
+      return;
+    }
+    const kept = root === this.loadedRoot ? this.state.skills : [];
+    const token = ++this.token;
+    this.loadedRoot = root;
+    this.patch({ failed: 0, skills: kept, status: "loading" });
+    try {
+      if (!root && !this.catalog) {
+        throw new Error(SKILLS_UNAVAILABLE);
+      }
+      const { docs, failed } = root ? await loadFromFolder(this.fs, root) : await loadFromHermes(this.catalog);
+      if (token === this.token) {
+        this.patch({ failed, skills: indexSkills(docs), status: "ready" });
+      }
+    } catch (error) {
+      if (token === this.token) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.patch({ error: message === NO_ACCESS ? NO_ACCESS : message, failed: 0, skills: kept, status: "error" });
+      }
+    }
+  }
+};
+
 // src/store.ts
 var READ_CONCURRENCY = 16;
 var PERSIST_MS = 400;
 var hashText = (text) => {
   let hash = 2166136261;
-  for (let i2 = 0; i2 < text.length; i2++) {
-    hash = Math.imul(hash ^ text.charCodeAt(i2), 16777619);
+  for (let i3 = 0; i3 < text.length; i3++) {
+    hash = Math.imul(hash ^ text.charCodeAt(i3), 16777619);
   }
   return `${text.length}:${hash >>> 0}`;
 };
-async function mapLimit(items, limit, fn) {
+async function mapLimit2(items, limit, fn) {
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(limit, items.length) }, async () => {
@@ -1168,7 +4085,7 @@ var VaultStore = class {
     const touched = { ...this.state.touched };
     const disk = /* @__PURE__ */ new Map();
     const toRead = found.notes.filter((note) => mode === "full" || !this.cache.has(note.rel) || open.has(note.rel));
-    await mapLimit(toRead, READ_CONCURRENCY, async (note) => {
+    await mapLimit2(toRead, READ_CONCURRENCY, async (note) => {
       const res = await readNote(this.fs, note.path);
       if (!res.ok) {
         return;
@@ -1394,7 +4311,7 @@ var VaultStore = class {
   }
   /** Rewrite links in the notes that point at `oldRel` after it moved to `newRel`. */
   async rewriteBacklinks(oldRel, newRel, resolveBefore, sources) {
-    const map = retargetLinks(oldRel, newRel, resolveBefore);
+    const map2 = retargetLinks(oldRel, newRel, resolveBefore);
     const skipped = [];
     let total = 0;
     let touchedNotes = 0;
@@ -1413,7 +4330,7 @@ var VaultStore = class {
         skipped.push(noteTitle(rel));
         continue;
       }
-      const { count, text } = rewriteWikilinks(current.text, map);
+      const { count, text } = rewriteWikilinks(current.text, map2);
       if (!count) {
         continue;
       }
@@ -1659,7 +4576,11 @@ var CSS = `
 .vc-hide-wrap { margin-left: auto; pointer-events: auto; }
 .vc-crumbs .vc-hide-wrap button { color: var(--vc-accent); }
 .vc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.vc-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+.vc-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.vc-dot[data-skill] { width: 7px; height: 7px; border-radius: 0; transform: rotate(45deg); }
+.vc-key { position: absolute; right: 8px; bottom: 44px; display: flex; flex-direction: column; gap: 1px; color: var(--vc-dim);
+  font-size: 0.6875rem; pointer-events: none; }
+.vc-key > span { display: flex; align-items: center; gap: 6px; justify-content: flex-start; }
 .vc-toolbar { position: absolute; left: 8px; right: 8px; top: 6px; display: flex; align-items: center; gap: 6px; }
 .vc-toolbar input { flex: 0 1 12rem; width: 12rem; min-width: 0; }
 .vc-toggle { padding: 1px 6px; color: var(--vc-dim); }
@@ -2205,7 +5126,7 @@ var edgeClass = (a3, b) => a3.dir === b.dir ? "compartment" : a3.folder !== "" &
 function drawnEdges(nodes, edges) {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
-  for (const { source, target } of edges) {
+  for (const { kind, source, target } of edges) {
     const s = nodes.get(source);
     const t2 = nodes.get(target);
     const key = source < target ? `${source}\0${target}` : `${target}\0${source}`;
@@ -2213,7 +5134,7 @@ function drawnEdges(nodes, edges) {
       continue;
     }
     seen.add(key);
-    out.push({ class: edgeClass(s, t2), source: s, target: t2 });
+    out.push({ class: edgeClass(s, t2), ...kind && { kind }, source: s, target: t2 });
   }
   return out;
 }
@@ -2226,33 +5147,33 @@ function add_default(d) {
 }
 function add(tree, x3, y3, d) {
   if (isNaN(x3) || isNaN(y3)) return tree;
-  var parent, node = tree._root, leaf = { data: d }, x0 = tree._x0, y0 = tree._y0, x1 = tree._x1, y1 = tree._y1, xm, ym, xp, yp, right, bottom, i2, j;
+  var parent, node = tree._root, leaf = { data: d }, x0 = tree._x0, y0 = tree._y0, x1 = tree._x1, y1 = tree._y1, xm, ym, xp, yp, right, bottom, i3, j;
   if (!node) return tree._root = leaf, tree;
   while (node.length) {
     if (right = x3 >= (xm = (x0 + x1) / 2)) x0 = xm;
     else x1 = xm;
     if (bottom = y3 >= (ym = (y0 + y1) / 2)) y0 = ym;
     else y1 = ym;
-    if (parent = node, !(node = node[i2 = bottom << 1 | right])) return parent[i2] = leaf, tree;
+    if (parent = node, !(node = node[i3 = bottom << 1 | right])) return parent[i3] = leaf, tree;
   }
   xp = +tree._x.call(null, node.data);
   yp = +tree._y.call(null, node.data);
-  if (x3 === xp && y3 === yp) return leaf.next = node, parent ? parent[i2] = leaf : tree._root = leaf, tree;
+  if (x3 === xp && y3 === yp) return leaf.next = node, parent ? parent[i3] = leaf : tree._root = leaf, tree;
   do {
-    parent = parent ? parent[i2] = new Array(4) : tree._root = new Array(4);
+    parent = parent ? parent[i3] = new Array(4) : tree._root = new Array(4);
     if (right = x3 >= (xm = (x0 + x1) / 2)) x0 = xm;
     else x1 = xm;
     if (bottom = y3 >= (ym = (y0 + y1) / 2)) y0 = ym;
     else y1 = ym;
-  } while ((i2 = bottom << 1 | right) === (j = (yp >= ym) << 1 | xp >= xm));
-  return parent[j] = node, parent[i2] = leaf, tree;
+  } while ((i3 = bottom << 1 | right) === (j = (yp >= ym) << 1 | xp >= xm));
+  return parent[j] = node, parent[i3] = leaf, tree;
 }
 function addAll(data) {
-  var d, i2, n = data.length, x3, y3, xz = new Array(n), yz = new Array(n), x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (i2 = 0; i2 < n; ++i2) {
-    if (isNaN(x3 = +this._x.call(null, d = data[i2])) || isNaN(y3 = +this._y.call(null, d))) continue;
-    xz[i2] = x3;
-    yz[i2] = y3;
+  var d, i3, n = data.length, x3, y3, xz = new Array(n), yz = new Array(n), x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (i3 = 0; i3 < n; ++i3) {
+    if (isNaN(x3 = +this._x.call(null, d = data[i3])) || isNaN(y3 = +this._y.call(null, d))) continue;
+    xz[i3] = x3;
+    yz[i3] = y3;
     if (x3 < x0) x0 = x3;
     if (x3 > x1) x1 = x3;
     if (y3 < y0) y0 = y3;
@@ -2260,8 +5181,8 @@ function addAll(data) {
   }
   if (x0 > x1 || y0 > y1) return this;
   this.cover(x0, y0).cover(x1, y1);
-  for (i2 = 0; i2 < n; ++i2) {
-    add(this, xz[i2], yz[i2], data[i2]);
+  for (i3 = 0; i3 < n; ++i3) {
+    add(this, xz[i3], yz[i3], data[i3]);
   }
   return this;
 }
@@ -2274,11 +5195,11 @@ function cover_default(x3, y3) {
     x1 = (x0 = Math.floor(x3)) + 1;
     y1 = (y0 = Math.floor(y3)) + 1;
   } else {
-    var z = x1 - x0 || 1, node = this._root, parent, i2;
+    var z = x1 - x0 || 1, node = this._root, parent, i3;
     while (x0 > x3 || x3 >= x1 || y0 > y3 || y3 >= y1) {
-      i2 = (y3 < y0) << 1 | x3 < x0;
-      parent = new Array(4), parent[i2] = node, node = parent, z *= 2;
-      switch (i2) {
+      i3 = (y3 < y0) << 1 | x3 < x0;
+      parent = new Array(4), parent[i3] = node, node = parent, z *= 2;
+      switch (i3) {
         case 0:
           x1 = x0 + z, y1 = y0 + z;
           break;
@@ -2329,7 +5250,7 @@ function quad_default(node, x0, y0, x1, y1) {
 
 // node_modules/d3-quadtree/src/find.js
 function find_default(x3, y3, radius) {
-  var data, x0 = this._x0, y0 = this._y0, x1, y1, x22, y22, x32 = this._x1, y32 = this._y1, quads = [], node = this._root, q, i2;
+  var data, x0 = this._x0, y0 = this._y0, x1, y1, x22, y22, x32 = this._x1, y32 = this._y1, quads = [], node = this._root, q, i3;
   if (node) quads.push(new quad_default(node, x0, y0, x32, y32));
   if (radius == null) radius = Infinity;
   else {
@@ -2347,10 +5268,10 @@ function find_default(x3, y3, radius) {
         new quad_default(node[1], xm, y1, x22, ym),
         new quad_default(node[0], x1, y1, xm, ym)
       );
-      if (i2 = (y3 >= ym) << 1 | x3 >= xm) {
+      if (i3 = (y3 >= ym) << 1 | x3 >= xm) {
         q = quads[quads.length - 1];
-        quads[quads.length - 1] = quads[quads.length - 1 - i2];
-        quads[quads.length - 1 - i2] = q;
+        quads[quads.length - 1] = quads[quads.length - 1 - i3];
+        quads[quads.length - 1 - i3] = q;
       }
     } else {
       var dx = x3 - +this._x.call(null, node.data), dy = y3 - +this._y.call(null, node.data), d2 = dx * dx + dy * dy;
@@ -2368,22 +5289,22 @@ function find_default(x3, y3, radius) {
 // node_modules/d3-quadtree/src/remove.js
 function remove_default(d) {
   if (isNaN(x3 = +this._x.call(null, d)) || isNaN(y3 = +this._y.call(null, d))) return this;
-  var parent, node = this._root, retainer, previous, next, x0 = this._x0, y0 = this._y0, x1 = this._x1, y1 = this._y1, x3, y3, xm, ym, right, bottom, i2, j;
+  var parent, node = this._root, retainer, previous, next, x0 = this._x0, y0 = this._y0, x1 = this._x1, y1 = this._y1, x3, y3, xm, ym, right, bottom, i3, j;
   if (!node) return this;
   if (node.length) while (true) {
     if (right = x3 >= (xm = (x0 + x1) / 2)) x0 = xm;
     else x1 = xm;
     if (bottom = y3 >= (ym = (y0 + y1) / 2)) y0 = ym;
     else y1 = ym;
-    if (!(parent = node, node = node[i2 = bottom << 1 | right])) return this;
+    if (!(parent = node, node = node[i3 = bottom << 1 | right])) return this;
     if (!node.length) break;
-    if (parent[i2 + 1 & 3] || parent[i2 + 2 & 3] || parent[i2 + 3 & 3]) retainer = parent, j = i2;
+    if (parent[i3 + 1 & 3] || parent[i3 + 2 & 3] || parent[i3 + 3 & 3]) retainer = parent, j = i3;
   }
   while (node.data !== d) if (!(previous = node, node = node.next)) return this;
   if (next = node.next) delete node.next;
   if (previous) return next ? previous.next = next : delete previous.next, this;
   if (!parent) return this._root = next, this;
-  next ? parent[i2] = next : delete parent[i2];
+  next ? parent[i3] = next : delete parent[i3];
   if ((node = parent[0] || parent[1] || parent[2] || parent[3]) && node === (parent[3] || parent[2] || parent[1] || parent[0]) && !node.length) {
     if (retainer) retainer[j] = node;
     else this._root = node;
@@ -2391,7 +5312,7 @@ function remove_default(d) {
   return this;
 }
 function removeAll(data) {
-  for (var i2 = 0, n = data.length; i2 < n; ++i2) this.remove(data[i2]);
+  for (var i3 = 0, n = data.length; i3 < n; ++i3) this.remove(data[i3]);
   return this;
 }
 
@@ -2490,10 +5411,10 @@ treeProto.copy = function() {
   if (!node.length) return copy._root = leaf_copy(node), copy;
   nodes = [{ source: node, target: copy._root = new Array(4) }];
   while (node = nodes.pop()) {
-    for (var i2 = 0; i2 < 4; ++i2) {
-      if (child = node.source[i2]) {
-        if (child.length) nodes.push({ source: child, target: node.target[i2] = new Array(4) });
-        else node.target[i2] = leaf_copy(child);
+    for (var i3 = 0; i3 < 4; ++i3) {
+      if (child = node.source[i3]) {
+        if (child.length) nodes.push({ source: child, target: node.target[i3] = new Array(4) });
+        else node.target[i3] = leaf_copy(child);
       }
     }
   }
@@ -2537,11 +5458,11 @@ function collide_default(radius) {
   var nodes, radii, random, strength = 1, iterations = 1;
   if (typeof radius !== "function") radius = constant_default(radius == null ? 1 : +radius);
   function force() {
-    var i2, n = nodes.length, tree, node, xi, yi, ri, ri2;
+    var i3, n = nodes.length, tree, node, xi, yi, ri, ri2;
     for (var k = 0; k < iterations; ++k) {
       tree = quadtree(nodes, x, y).visitAfter(prepare);
-      for (i2 = 0; i2 < n; ++i2) {
-        node = nodes[i2];
+      for (i3 = 0; i3 < n; ++i3) {
+        node = nodes[i3];
         ri = radii[node.index], ri2 = ri * ri;
         xi = node.x + node.vx;
         yi = node.y + node.vy;
@@ -2570,17 +5491,17 @@ function collide_default(radius) {
   }
   function prepare(quad) {
     if (quad.data) return quad.r = radii[quad.data.index];
-    for (var i2 = quad.r = 0; i2 < 4; ++i2) {
-      if (quad[i2] && quad[i2].r > quad.r) {
-        quad.r = quad[i2].r;
+    for (var i3 = quad.r = 0; i3 < 4; ++i3) {
+      if (quad[i3] && quad[i3].r > quad.r) {
+        quad.r = quad[i3].r;
       }
     }
   }
   function initialize() {
     if (!nodes) return;
-    var i2, n = nodes.length, node;
+    var i3, n = nodes.length, node;
     radii = new Array(n);
-    for (i2 = 0; i2 < n; ++i2) node = nodes[i2], radii[node.index] = +radius(node, i2, nodes);
+    for (i3 = 0; i3 < n; ++i3) node = nodes[i3], radii[node.index] = +radius(node, i3, nodes);
   }
   force.initialize = function(_nodes, _random) {
     nodes = _nodes;
@@ -2616,14 +5537,14 @@ function link_default(links) {
   }
   function force(alpha) {
     for (var k = 0, n = links.length; k < iterations; ++k) {
-      for (var i2 = 0, link, source, target, x3, y3, l, b; i2 < n; ++i2) {
-        link = links[i2], source = link.source, target = link.target;
+      for (var i3 = 0, link, source, target, x3, y3, l, b; i3 < n; ++i3) {
+        link = links[i3], source = link.source, target = link.target;
         x3 = target.x + target.vx - source.x - source.vx || jiggle_default(random);
         y3 = target.y + target.vy - source.y - source.vy || jiggle_default(random);
         l = Math.sqrt(x3 * x3 + y3 * y3);
-        l = (l - distances[i2]) / l * alpha * strengths[i2];
+        l = (l - distances[i3]) / l * alpha * strengths[i3];
         x3 *= l, y3 *= l;
-        target.vx -= x3 * (b = bias[i2]);
+        target.vx -= x3 * (b = bias[i3]);
         target.vy -= y3 * b;
         source.vx += x3 * (b = 1 - b);
         source.vy += y3 * b;
@@ -2632,30 +5553,30 @@ function link_default(links) {
   }
   function initialize() {
     if (!nodes) return;
-    var i2, n = nodes.length, m3 = links.length, nodeById = new Map(nodes.map((d, i3) => [id(d, i3, nodes), d])), link;
-    for (i2 = 0, count = new Array(n); i2 < m3; ++i2) {
-      link = links[i2], link.index = i2;
+    var i3, n = nodes.length, m3 = links.length, nodeById = new Map(nodes.map((d, i4) => [id(d, i4, nodes), d])), link;
+    for (i3 = 0, count = new Array(n); i3 < m3; ++i3) {
+      link = links[i3], link.index = i3;
       if (typeof link.source !== "object") link.source = find(nodeById, link.source);
       if (typeof link.target !== "object") link.target = find(nodeById, link.target);
       count[link.source.index] = (count[link.source.index] || 0) + 1;
       count[link.target.index] = (count[link.target.index] || 0) + 1;
     }
-    for (i2 = 0, bias = new Array(m3); i2 < m3; ++i2) {
-      link = links[i2], bias[i2] = count[link.source.index] / (count[link.source.index] + count[link.target.index]);
+    for (i3 = 0, bias = new Array(m3); i3 < m3; ++i3) {
+      link = links[i3], bias[i3] = count[link.source.index] / (count[link.source.index] + count[link.target.index]);
     }
     strengths = new Array(m3), initializeStrength();
     distances = new Array(m3), initializeDistance();
   }
   function initializeStrength() {
     if (!nodes) return;
-    for (var i2 = 0, n = links.length; i2 < n; ++i2) {
-      strengths[i2] = +strength(links[i2], i2, links);
+    for (var i3 = 0, n = links.length; i3 < n; ++i3) {
+      strengths[i3] = +strength(links[i3], i3, links);
     }
   }
   function initializeDistance() {
     if (!nodes) return;
-    for (var i2 = 0, n = links.length; i2 < n; ++i2) {
-      distances[i2] = +distance(links[i2], i2, links);
+    for (var i3 = 0, n = links.length; i3 < n; ++i3) {
+      distances[i3] = +distance(links[i3], i3, links);
     }
   }
   force.initialize = function(_nodes, _random) {
@@ -2685,8 +5606,8 @@ function link_default(links) {
 var noop = { value: () => {
 } };
 function dispatch() {
-  for (var i2 = 0, n = arguments.length, _ = {}, t2; i2 < n; ++i2) {
-    if (!(t2 = arguments[i2] + "") || t2 in _ || /[\s.]/.test(t2)) throw new Error("illegal type: " + t2);
+  for (var i3 = 0, n = arguments.length, _ = {}, t2; i3 < n; ++i3) {
+    if (!(t2 = arguments[i3] + "") || t2 in _ || /[\s.]/.test(t2)) throw new Error("illegal type: " + t2);
     _[t2] = [];
   }
   return new Dispatch(_);
@@ -2696,8 +5617,8 @@ function Dispatch(_) {
 }
 function parseTypenames(typenames, types2) {
   return typenames.trim().split(/^|\s+/).map(function(t2) {
-    var name2 = "", i2 = t2.indexOf(".");
-    if (i2 >= 0) name2 = t2.slice(i2 + 1), t2 = t2.slice(0, i2);
+    var name2 = "", i3 = t2.indexOf(".");
+    if (i3 >= 0) name2 = t2.slice(i3 + 1), t2 = t2.slice(0, i3);
     if (t2 && !types2.hasOwnProperty(t2)) throw new Error("unknown type: " + t2);
     return { type: t2, name: name2 };
   });
@@ -2705,15 +5626,15 @@ function parseTypenames(typenames, types2) {
 Dispatch.prototype = dispatch.prototype = {
   constructor: Dispatch,
   on: function(typename, callback) {
-    var _ = this._, T = parseTypenames(typename + "", _), t2, i2 = -1, n = T.length;
+    var _ = this._, T = parseTypenames(typename + "", _), t2, i3 = -1, n = T.length;
     if (arguments.length < 2) {
-      while (++i2 < n) if ((t2 = (typename = T[i2]).type) && (t2 = get(_[t2], typename.name))) return t2;
+      while (++i3 < n) if ((t2 = (typename = T[i3]).type) && (t2 = get(_[t2], typename.name))) return t2;
       return;
     }
     if (callback != null && typeof callback !== "function") throw new Error("invalid callback: " + callback);
-    while (++i2 < n) {
-      if (t2 = (typename = T[i2]).type) _[t2] = set(_[t2], typename.name, callback);
-      else if (callback == null) for (t2 in _) _[t2] = set(_[t2], typename.name, null);
+    while (++i3 < n) {
+      if (t2 = (typename = T[i3]).type) _[t2] = set2(_[t2], typename.name, callback);
+      else if (callback == null) for (t2 in _) _[t2] = set2(_[t2], typename.name, null);
     }
     return this;
   },
@@ -2722,32 +5643,32 @@ Dispatch.prototype = dispatch.prototype = {
     for (var t2 in _) copy[t2] = _[t2].slice();
     return new Dispatch(copy);
   },
-  call: function(type, that) {
-    if ((n = arguments.length - 2) > 0) for (var args = new Array(n), i2 = 0, n, t2; i2 < n; ++i2) args[i2] = arguments[i2 + 2];
-    if (!this._.hasOwnProperty(type)) throw new Error("unknown type: " + type);
-    for (t2 = this._[type], i2 = 0, n = t2.length; i2 < n; ++i2) t2[i2].value.apply(that, args);
+  call: function(type2, that) {
+    if ((n = arguments.length - 2) > 0) for (var args = new Array(n), i3 = 0, n, t2; i3 < n; ++i3) args[i3] = arguments[i3 + 2];
+    if (!this._.hasOwnProperty(type2)) throw new Error("unknown type: " + type2);
+    for (t2 = this._[type2], i3 = 0, n = t2.length; i3 < n; ++i3) t2[i3].value.apply(that, args);
   },
-  apply: function(type, that, args) {
-    if (!this._.hasOwnProperty(type)) throw new Error("unknown type: " + type);
-    for (var t2 = this._[type], i2 = 0, n = t2.length; i2 < n; ++i2) t2[i2].value.apply(that, args);
+  apply: function(type2, that, args) {
+    if (!this._.hasOwnProperty(type2)) throw new Error("unknown type: " + type2);
+    for (var t2 = this._[type2], i3 = 0, n = t2.length; i3 < n; ++i3) t2[i3].value.apply(that, args);
   }
 };
-function get(type, name2) {
-  for (var i2 = 0, n = type.length, c3; i2 < n; ++i2) {
-    if ((c3 = type[i2]).name === name2) {
+function get(type2, name2) {
+  for (var i3 = 0, n = type2.length, c3; i3 < n; ++i3) {
+    if ((c3 = type2[i3]).name === name2) {
       return c3.value;
     }
   }
 }
-function set(type, name2, callback) {
-  for (var i2 = 0, n = type.length; i2 < n; ++i2) {
-    if (type[i2].name === name2) {
-      type[i2] = noop, type = type.slice(0, i2).concat(type.slice(i2 + 1));
+function set2(type2, name2, callback) {
+  for (var i3 = 0, n = type2.length; i3 < n; ++i3) {
+    if (type2[i3].name === name2) {
+      type2[i3] = noop, type2 = type2.slice(0, i3).concat(type2.slice(i3 + 1));
       break;
     }
   }
-  if (callback != null) type.push({ name: name2, value: callback });
-  return type;
+  if (callback != null) type2.push({ name: name2, value: callback });
+  return type2;
 }
 var dispatch_default = dispatch;
 
@@ -2883,15 +5804,15 @@ function simulation_default(nodes) {
     }
   }
   function tick(iterations) {
-    var i2, n = nodes.length, node;
+    var i3, n = nodes.length, node;
     if (iterations === void 0) iterations = 1;
     for (var k = 0; k < iterations; ++k) {
       alpha += (alphaTarget - alpha) * alphaDecay;
       forces.forEach(function(force) {
         force(alpha);
       });
-      for (i2 = 0; i2 < n; ++i2) {
-        node = nodes[i2];
+      for (i3 = 0; i3 < n; ++i3) {
+        node = nodes[i3];
         if (node.fx == null) node.x += node.vx *= velocityDecay;
         else node.x = node.fx, node.vx = 0;
         if (node.fy == null) node.y += node.vy *= velocityDecay;
@@ -2901,12 +5822,12 @@ function simulation_default(nodes) {
     return simulation;
   }
   function initializeNodes() {
-    for (var i2 = 0, n = nodes.length, node; i2 < n; ++i2) {
-      node = nodes[i2], node.index = i2;
+    for (var i3 = 0, n = nodes.length, node; i3 < n; ++i3) {
+      node = nodes[i3], node.index = i3;
       if (node.fx != null) node.x = node.fx;
       if (node.fy != null) node.y = node.fy;
       if (isNaN(node.x) || isNaN(node.y)) {
-        var radius = initialRadius * Math.sqrt(0.5 + i2), angle = i2 * initialAngle;
+        var radius = initialRadius * Math.sqrt(0.5 + i3), angle = i3 * initialAngle;
         node.x = radius * Math.cos(angle);
         node.y = radius * Math.sin(angle);
       }
@@ -2953,11 +5874,11 @@ function simulation_default(nodes) {
       return arguments.length > 1 ? (_ == null ? forces.delete(name2) : forces.set(name2, initializeForce(_)), simulation) : forces.get(name2);
     },
     find: function(x3, y3, radius) {
-      var i2 = 0, n = nodes.length, dx, dy, d2, node, closest;
+      var i3 = 0, n = nodes.length, dx, dy, d2, node, closest;
       if (radius == null) radius = Infinity;
       else radius *= radius;
-      for (i2 = 0; i2 < n; ++i2) {
-        node = nodes[i2];
+      for (i3 = 0; i3 < n; ++i3) {
+        node = nodes[i3];
         dx = x3 - node.x;
         dy = y3 - node.y;
         d2 = dx * dx + dy * dy;
@@ -2975,20 +5896,20 @@ function simulation_default(nodes) {
 function manyBody_default() {
   var nodes, node, random, alpha, strength = constant_default(-30), strengths, distanceMin2 = 1, distanceMax2 = Infinity, theta2 = 0.81;
   function force(_) {
-    var i2, n = nodes.length, tree = quadtree(nodes, x2, y2).visitAfter(accumulate);
-    for (alpha = _, i2 = 0; i2 < n; ++i2) node = nodes[i2], tree.visit(apply);
+    var i3, n = nodes.length, tree = quadtree(nodes, x2, y2).visitAfter(accumulate);
+    for (alpha = _, i3 = 0; i3 < n; ++i3) node = nodes[i3], tree.visit(apply);
   }
   function initialize() {
     if (!nodes) return;
-    var i2, n = nodes.length, node2;
+    var i3, n = nodes.length, node2;
     strengths = new Array(n);
-    for (i2 = 0; i2 < n; ++i2) node2 = nodes[i2], strengths[node2.index] = +strength(node2, i2, nodes);
+    for (i3 = 0; i3 < n; ++i3) node2 = nodes[i3], strengths[node2.index] = +strength(node2, i3, nodes);
   }
   function accumulate(quad) {
-    var strength2 = 0, q, c3, weight = 0, x3, y3, i2;
+    var strength2 = 0, q, c3, weight = 0, x3, y3, i3;
     if (quad.length) {
-      for (x3 = y3 = i2 = 0; i2 < 4; ++i2) {
-        if ((q = quad[i2]) && (c3 = Math.abs(q.value))) {
+      for (x3 = y3 = i3 = 0; i3 < 4; ++i3) {
+        if ((q = quad[i3]) && (c3 = Math.abs(q.value))) {
           strength2 += q.value, weight += c3, x3 += c3 * q.x, y3 += c3 * q.y;
         }
       }
@@ -3055,17 +5976,17 @@ function x_default2(x3) {
   var strength = constant_default(0.1), nodes, strengths, xz;
   if (typeof x3 !== "function") x3 = constant_default(x3 == null ? 0 : +x3);
   function force(alpha) {
-    for (var i2 = 0, n = nodes.length, node; i2 < n; ++i2) {
-      node = nodes[i2], node.vx += (xz[i2] - node.x) * strengths[i2] * alpha;
+    for (var i3 = 0, n = nodes.length, node; i3 < n; ++i3) {
+      node = nodes[i3], node.vx += (xz[i3] - node.x) * strengths[i3] * alpha;
     }
   }
   function initialize() {
     if (!nodes) return;
-    var i2, n = nodes.length;
+    var i3, n = nodes.length;
     strengths = new Array(n);
     xz = new Array(n);
-    for (i2 = 0; i2 < n; ++i2) {
-      strengths[i2] = isNaN(xz[i2] = +x3(nodes[i2], i2, nodes)) ? 0 : +strength(nodes[i2], i2, nodes);
+    for (i3 = 0; i3 < n; ++i3) {
+      strengths[i3] = isNaN(xz[i3] = +x3(nodes[i3], i3, nodes)) ? 0 : +strength(nodes[i3], i3, nodes);
     }
   }
   force.initialize = function(_) {
@@ -3086,17 +6007,17 @@ function y_default2(y3) {
   var strength = constant_default(0.1), nodes, strengths, yz;
   if (typeof y3 !== "function") y3 = constant_default(y3 == null ? 0 : +y3);
   function force(alpha) {
-    for (var i2 = 0, n = nodes.length, node; i2 < n; ++i2) {
-      node = nodes[i2], node.vy += (yz[i2] - node.y) * strengths[i2] * alpha;
+    for (var i3 = 0, n = nodes.length, node; i3 < n; ++i3) {
+      node = nodes[i3], node.vy += (yz[i3] - node.y) * strengths[i3] * alpha;
     }
   }
   function initialize() {
     if (!nodes) return;
-    var i2, n = nodes.length;
+    var i3, n = nodes.length;
     strengths = new Array(n);
     yz = new Array(n);
-    for (i2 = 0; i2 < n; ++i2) {
-      strengths[i2] = isNaN(yz[i2] = +y3(nodes[i2], i2, nodes)) ? 0 : +strength(nodes[i2], i2, nodes);
+    for (i3 = 0; i3 < n; ++i3) {
+      strengths[i3] = isNaN(yz[i3] = +y3(nodes[i3], i3, nodes)) ? 0 : +strength(nodes[i3], i3, nodes);
     }
   }
   force.initialize = function(_) {
@@ -3126,12 +6047,12 @@ function array_default(x3) {
   return typeof x3 === "object" && "length" in x3 ? x3 : Array.from(x3);
 }
 function shuffle(array, random) {
-  let m3 = array.length, t2, i2;
+  let m3 = array.length, t2, i3;
   while (m3) {
-    i2 = random() * m3-- | 0;
+    i3 = random() * m3-- | 0;
     t2 = array[m3];
-    array[m3] = array[i2];
-    array[i2] = t2;
+    array[m3] = array[i3];
+    array[i3] = t2;
   }
   return array;
 }
@@ -3141,26 +6062,26 @@ function enclose_default(circles) {
   return packEncloseRandom(circles, lcg_default2());
 }
 function packEncloseRandom(circles, random) {
-  var i2 = 0, n = (circles = shuffle(Array.from(circles), random)).length, B = [], p, e;
-  while (i2 < n) {
-    p = circles[i2];
-    if (e && enclosesWeak(e, p)) ++i2;
-    else e = encloseBasis(B = extendBasis(B, p)), i2 = 0;
+  var i3 = 0, n = (circles = shuffle(Array.from(circles), random)).length, B = [], p, e;
+  while (i3 < n) {
+    p = circles[i3];
+    if (e && enclosesWeak(e, p)) ++i3;
+    else e = encloseBasis(B = extendBasis(B, p)), i3 = 0;
   }
   return e;
 }
 function extendBasis(B, p) {
-  var i2, j;
+  var i3, j;
   if (enclosesWeakAll(p, B)) return [p];
-  for (i2 = 0; i2 < B.length; ++i2) {
-    if (enclosesNot(p, B[i2]) && enclosesWeakAll(encloseBasis2(B[i2], p), B)) {
-      return [B[i2], p];
+  for (i3 = 0; i3 < B.length; ++i3) {
+    if (enclosesNot(p, B[i3]) && enclosesWeakAll(encloseBasis2(B[i3], p), B)) {
+      return [B[i3], p];
     }
   }
-  for (i2 = 0; i2 < B.length - 1; ++i2) {
-    for (j = i2 + 1; j < B.length; ++j) {
-      if (enclosesNot(encloseBasis2(B[i2], B[j]), p) && enclosesNot(encloseBasis2(B[i2], p), B[j]) && enclosesNot(encloseBasis2(B[j], p), B[i2]) && enclosesWeakAll(encloseBasis3(B[i2], B[j], p), B)) {
-        return [B[i2], B[j], p];
+  for (i3 = 0; i3 < B.length - 1; ++i3) {
+    for (j = i3 + 1; j < B.length; ++j) {
+      if (enclosesNot(encloseBasis2(B[i3], B[j]), p) && enclosesNot(encloseBasis2(B[i3], p), B[j]) && enclosesNot(encloseBasis2(B[j], p), B[i3]) && enclosesWeakAll(encloseBasis3(B[i3], B[j], p), B)) {
+        return [B[i3], B[j], p];
       }
     }
   }
@@ -3175,8 +6096,8 @@ function enclosesWeak(a3, b) {
   return dr > 0 && dr * dr > dx * dx + dy * dy;
 }
 function enclosesWeakAll(a3, B) {
-  for (var i2 = 0; i2 < B.length; ++i2) {
-    if (!enclosesWeak(a3, B[i2])) {
+  for (var i3 = 0; i3 < B.length; ++i3) {
+    if (!enclosesWeak(a3, B[i3])) {
       return false;
     }
   }
@@ -3253,7 +6174,7 @@ function Node(circle) {
 }
 function packSiblingsRandom(circles, random) {
   if (!(n = (circles = array_default(circles)).length)) return 0;
-  var a3, b, c3, n, aa, ca, i2, j, k, sj, sk;
+  var a3, b, c3, n, aa, ca, i3, j, k, sj, sk;
   a3 = circles[0], a3.x = 0, a3.y = 0;
   if (!(n > 1)) return a3.r;
   b = circles[1], a3.x = -b.r, b.x = a3.r, b.y = 0;
@@ -3263,19 +6184,19 @@ function packSiblingsRandom(circles, random) {
   a3.next = c3.previous = b;
   b.next = a3.previous = c3;
   c3.next = b.previous = a3;
-  pack: for (i2 = 3; i2 < n; ++i2) {
-    place(a3._, b._, c3 = circles[i2]), c3 = new Node(c3);
+  pack: for (i3 = 3; i3 < n; ++i3) {
+    place(a3._, b._, c3 = circles[i3]), c3 = new Node(c3);
     j = b.next, k = a3.previous, sj = b._.r, sk = a3._.r;
     do {
       if (sj <= sk) {
         if (intersects(j._, c3._)) {
-          b = j, a3.next = b, b.previous = a3, --i2;
+          b = j, a3.next = b, b.previous = a3, --i3;
           continue pack;
         }
         sj += j._.r, j = j.next;
       } else {
         if (intersects(k._, c3._)) {
-          a3 = k, a3.next = b, b.previous = a3, --i2;
+          a3 = k, a3.next = b, b.previous = a3, --i3;
           continue pack;
         }
         sk += k._.r, k = k.previous;
@@ -3293,7 +6214,7 @@ function packSiblingsRandom(circles, random) {
   a3 = [b._], c3 = b;
   while ((c3 = c3.next) !== b) a3.push(c3._);
   c3 = packEncloseRandom(a3, random);
-  for (i2 = 0; i2 < n; ++i2) a3 = circles[i2], a3.x -= c3.x, a3.y -= c3.y;
+  for (i3 = 0; i3 < n; ++i3) a3 = circles[i3], a3.x -= c3.x, a3.y -= c3.y;
   return c3.r;
 }
 function siblings_default(circles) {
@@ -3423,7 +6344,8 @@ function buildGeometry(radii) {
       depth,
       dirs: packed.dirs,
       id,
-      label: abbreviate(parent ? id.slice(parent.id === "" ? 0 : parent.id.length + 1) : id),
+      // A skill category is a folder named `skill:<category>`; its region reads as the category.
+      label: abbreviate((parent ? id.slice(parent.id === "" ? 0 : parent.id.length + 1) : id).replace(/^skill:/, "")),
       parent: parent?.id ?? null,
       r: packed.r,
       top: segments(first)[0] ?? "",
@@ -3767,6 +6689,8 @@ var LABEL_COMPACT_PX = 9;
 var EDGE_ALPHA = { across: 0.15, compartment: 0.5, top: 0.28 };
 var EDGE_ORDER = ["flat", "across", "top", "compartment"];
 var EDGE_RECEDE = 0.25;
+var EDGE_DASH = { link: [8, 3, 1.5, 3], path: [1.5, 3], related: [6, 4] };
+var SKILL_EDGE_ALPHA = 0.7;
 var MAX_NOTE_LABELS = 400;
 var fontOf = (px, weight) => `${weight} ${px}px "Segoe UI", system-ui, -apple-system, sans-serif`;
 var hsl = (hue, lightness) => `hsl(${hue} 62% ${lightness}%)`;
@@ -3898,21 +6822,25 @@ function paintEdges(ctx, scene) {
     }
     const hue = hueOf(edge.source.folder);
     const cls = tierEdges ? edge.class : "flat";
-    const neutral = cls === "across" || cls === "flat";
-    const key = neutral ? cls : `${cls}:${hue}`;
+    const neutral = !edge.kind && (cls === "across" || cls === "flat");
+    const key = edge.kind ? `${edge.kind}:${hue}` : neutral ? cls : `${cls}:${hue}`;
     let group = groups.get(key);
     if (!group) {
       group = {
-        alpha: (cls === "flat" ? 0.35 : EDGE_ALPHA[cls]) * (focus === null ? 1 : EDGE_RECEDE),
+        alpha: (edge.kind ? SKILL_EDGE_ALPHA : cls === "flat" ? 0.35 : EDGE_ALPHA[cls]) * (focus === null ? 1 : EDGE_RECEDE),
         color: neutral ? muted : hsl(hue, 58),
         edges: [],
-        rank: EDGE_ORDER.indexOf(cls)
+        kind: edge.kind,
+        rank: edge.kind ? EDGE_ORDER.length : EDGE_ORDER.indexOf(cls)
       };
       groups.set(key, group);
     }
     group.edges.push(edge);
   }
-  const stroke = (edges, color, alpha) => {
+  const stroke = (edges, color, alpha, kind) => {
+    if (kind) {
+      ctx.setLineDash(EDGE_DASH[kind].map((px) => px / k));
+    }
     ctx.globalAlpha = alpha;
     ctx.strokeStyle = color;
     ctx.beginPath();
@@ -3921,11 +6849,19 @@ function paintEdges(ctx, scene) {
       ctx.lineTo(target.x, target.y);
     }
     ctx.stroke();
+    if (kind) {
+      ctx.setLineDash([]);
+    }
   };
   for (const group of [...groups.values()].sort((p, q) => p.rank - q.rank)) {
-    stroke(group.edges, group.color, group.alpha);
+    stroke(group.edges, group.color, group.alpha, group.kind);
   }
-  stroke(incident, accent, 0.9);
+  for (const kind of [void 0, "related", "link", "path"]) {
+    const edges = incident.filter((edge) => edge.kind === kind);
+    if (edges.length) {
+      stroke(edges, accent, 0.9, kind);
+    }
+  }
 }
 function paintNodes(ctx, scene) {
   const { accent, focus, hueOf, ink, near, openRels, pinned, search, selected, touched } = scene;
@@ -3939,7 +6875,16 @@ function paintNodes(ctx, scene) {
     ctx.globalAlpha = dim ? 0.16 : 1;
     ctx.fillStyle = hsl(hueOf(node.folder), 58);
     ctx.beginPath();
-    ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
+    if (node.kind === "skill") {
+      const d = r * 1.25;
+      ctx.moveTo(node.x, node.y - d);
+      ctx.lineTo(node.x + d, node.y);
+      ctx.lineTo(node.x, node.y + d);
+      ctx.lineTo(node.x - d, node.y);
+      ctx.closePath();
+    } else {
+      ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
+    }
     ctx.fill();
     if (touchedAt !== void 0 && now2 - touchedAt < TOUCHED_MS) {
       ctx.globalAlpha = dim ? 0.3 : 0.9;
@@ -4061,6 +7006,17 @@ function HiddenControls({ entries, legendFolders, nodes, onClear, onShow }) {
 import { jsx as jsx4, jsxs as jsxs4 } from "react/jsx-runtime";
 var CURRENT_FRACTION = 0.25;
 var FIT_CAP = 1.8;
+function skillSummary(node, t2) {
+  const { links = [], paths = [], related = [] } = node.unresolved ?? {};
+  return [
+    `${node.title} (${node.folder.slice(SKILL_PREFIX.length)})`,
+    node.description,
+    related.length ? t2("skills.danglingRelated", related.join(", ")) : "",
+    links.length ? t2("skills.unresolvedLinks", links.join(", ")) : "",
+    paths.length ? t2("skills.unresolvedPaths", paths.join(", ")) : ""
+  ].filter(Boolean).join("\n");
+}
+var EdgeSwatch = ({ dash }) => /* @__PURE__ */ jsx4("svg", { "aria-hidden": true, height: "6", width: "24", children: /* @__PURE__ */ jsx4("line", { stroke: "currentColor", strokeDasharray: dash?.join(" "), strokeWidth: "1.5", x1: "0", x2: "24", y1: "3", y2: "3" }) });
 function GraphView(props) {
   const { cluster, graph, hiddenFolders, labels, legendFolders, onOpen, onToggleFolder, selected } = props;
   const nested = cluster === "nested";
@@ -4086,6 +7042,7 @@ function GraphView(props) {
   const labelBoxesRef = useRef3([]);
   const anchoredRef = useRef3(false);
   const [pointer, setPointer] = useState2(false);
+  const [skillTip, setSkillTip] = useState2(void 0);
   const [current, setCurrentState] = useState2(null);
   const currentRef = useRef3(null);
   const [hoverRegion, setHoverRegion] = useState2(null);
@@ -4113,10 +7070,13 @@ function GraphView(props) {
   }, [nested, source]);
   const geometryRef = useRef3(geometry);
   geometryRef.current = geometry;
-  const hues = useMemo3(() => folderHues(legendFolders), [legendFolders]);
+  const hues = useMemo3(
+    () => new Map([...folderHues(legendFolders.filter((folder) => !folder.startsWith(SKILL_PREFIX))), ...skillHues(legendFolders)]),
+    [legendFolders]
+  );
   const huesRef = useRef3(hues);
   huesRef.current = hues;
-  const colorOf = (folder) => cluster === "none" ? 210 : huesRef.current.get(folder) ?? 210;
+  const colorOf = (folder) => cluster === "none" && !folder.startsWith(SKILL_PREFIX) ? 210 : huesRef.current.get(folder) ?? 210;
   const limits = () => zoomLimits(nested ? geometryRef.current : null, sizeRef.current.w, sizeRef.current.h);
   const regionVisible = (region) => region.r * viewRef.current.k >= REGION_MIN_PX;
   const setCurrent = (id) => {
@@ -4447,6 +7407,7 @@ function GraphView(props) {
       hoverRef.current = overId;
       setHoveredRegion(regionId);
       setPointer(over !== null || label !== null);
+      setSkillTip(over?.kind === "skill" ? skillSummary(over, t2) : void 0);
       if (changed) {
         draw();
       }
@@ -4531,6 +7492,12 @@ function GraphView(props) {
     const still = coveringEntry(rest, currentRegion.id);
     announce(still === null ? t2("graph.announceShown", action.path) : t2("graph.announceStill", action.path, still));
   };
+  const hasSkills = source.nodes.some((node) => node.kind === "skill");
+  const skillCount = graph.nodes.filter((node) => node.kind === "skill").length;
+  const unresolvedCount = graph.nodes.reduce(
+    (sum, node) => sum + (node.unresolved ? node.unresolved.links.length + node.unresolved.paths.length + node.unresolved.related.length : 0),
+    0
+  );
   const onKeyDown = (event) => {
     if (event.key === "Escape") {
       const region = currentRef.current === null ? void 0 : geometryRef.current.regions.get(currentRef.current);
@@ -4589,6 +7556,7 @@ function GraphView(props) {
           hoverRef.current = null;
           setHoveredRegion(null);
           setPointer(false);
+          setSkillTip(void 0);
           draw();
         },
         onPointerMove,
@@ -4597,7 +7565,7 @@ function GraphView(props) {
         ref: canvasRef,
         style: { cursor: pointer ? "pointer" : "grab" },
         tabIndex: 0,
-        title: nested ? t2("graph.nestedHelp") : void 0
+        title: skillTip ?? (nested ? t2("graph.nestedHelp") : void 0)
       }
     ),
     /* @__PURE__ */ jsxs4("div", { className: "vc-legend", children: [
@@ -4610,8 +7578,15 @@ function GraphView(props) {
           title: t2("graph.subtree", legendCounts.get(folder) ?? 0),
           type: "button",
           children: [
-            /* @__PURE__ */ jsx4("span", { className: "vc-dot", style: { background: hsl(colorOf(folder), 58) } }),
-            folder || t2("graph.rootNotes")
+            /* @__PURE__ */ jsx4(
+              "span",
+              {
+                className: "vc-dot",
+                "data-skill": folder.startsWith(SKILL_PREFIX) || void 0,
+                style: { background: hsl(colorOf(folder), 58) }
+              }
+            ),
+            folder.startsWith(SKILL_PREFIX) ? folder.slice(SKILL_PREFIX.length) : folder || t2("graph.rootNotes")
           ]
         },
         folder || "(root)"
@@ -4627,6 +7602,37 @@ function GraphView(props) {
         }
       )
     ] }),
+    hasSkills && /* @__PURE__ */ jsxs4("div", { "aria-label": t2("graph.key"), className: "vc-key", role: "group", children: [
+      /* @__PURE__ */ jsxs4("span", { children: [
+        /* @__PURE__ */ jsx4("span", { className: "vc-dot" }),
+        " ",
+        t2("graph.keyNote")
+      ] }),
+      /* @__PURE__ */ jsxs4("span", { children: [
+        /* @__PURE__ */ jsx4("span", { className: "vc-dot", "data-skill": true }),
+        " ",
+        t2("graph.keySkill")
+      ] }),
+      /* @__PURE__ */ jsxs4("span", { children: [
+        /* @__PURE__ */ jsx4(EdgeSwatch, {}),
+        " ",
+        t2("graph.keyWikilink")
+      ] }),
+      /* @__PURE__ */ jsxs4("span", { children: [
+        /* @__PURE__ */ jsx4(EdgeSwatch, { dash: EDGE_DASH.related }),
+        " related_skills"
+      ] }),
+      /* @__PURE__ */ jsxs4("span", { children: [
+        /* @__PURE__ */ jsx4(EdgeSwatch, { dash: EDGE_DASH.link }),
+        " ",
+        t2("graph.keySkillLink")
+      ] }),
+      /* @__PURE__ */ jsxs4("span", { children: [
+        /* @__PURE__ */ jsx4(EdgeSwatch, { dash: EDGE_DASH.path }),
+        " ",
+        t2("graph.keyPath")
+      ] })
+    ] }),
     nested && geometry.root !== null && /* @__PURE__ */ jsxs4("nav", { "aria-label": t2("graph.pathLabel"), className: "vc-crumbs", children: [
       crumbs.map((crumb, index2) => /* @__PURE__ */ jsxs4(Fragment2, { children: [
         index2 > 0 && /* @__PURE__ */ jsx4("span", { "aria-hidden": true, children: "/" }),
@@ -4641,7 +7647,7 @@ function GraphView(props) {
         " ",
         t2("graph.fit")
       ] }) }),
-      /* @__PURE__ */ jsx4("span", { children: t2("graph.stats", graph.nodes.length, graph.edges.length) })
+      /* @__PURE__ */ jsx4("span", { children: hasSkills ? t2("graph.skillStats", skillCount, graph.nodes.length - skillCount, graph.edges.length, unresolvedCount) : t2("graph.stats", graph.nodes.length, graph.edges.length) })
     ] })
   ] });
 }
@@ -4655,8 +7661,8 @@ var rangeFrom = [];
 var rangeTo = [];
 (() => {
   let numbers = "lc,34,7n,7,7b,19,,,,2,,2,,,20,b,1c,l,g,,2t,7,2,6,2,2,,4,z,,u,r,2j,b,1m,9,9,,o,4,,9,,3,,5,17,3,1n,9,16,o,,x,1i,3,,i,,7,a,2,t,3,1k,,,7,2,2,2,3,9,,a,2,q,,2,3,1k,,,5,4,2,2,3,3,,u,2,3,,b,3,1k,,,8,,3,,3,k,2,m,6,,3,1k,,,7,2,2,2,3,7,3,a,2,u,,1n,5,3,3,,4,9,,14,5,1j,,,7,,3,,4,7,2,b,2,t,3,1k,,,7,,3,,4,7,2,b,2,f,,c,4,1j,2,,7,,3,,4,9,,a,2,t,3,1y,,4,6,,,,8,i,2,1p,,,8,c,8,2q,,,a,b,7,21,2,r,,,,,,4,2,1d,k,,2,5,b,,10,9,,2u,b,,6,n,4,4,3,g,4,d,,,3,6,,f,,jj,3,qa,4,s,3,t,2,u,2,1s,w,9,,19,3,,,39,2,y,,3a,c,4,c,63,5,1l,a,,,,,2,o,2,,1c,1a,2,c,k,5,1b,h,12,9,c,3,u,d,1k,e,1c,k,48,3,,l,4,,6,,2,3,5i,1s,ek,,5f,x,2da,3,3x,,2o,w,fe,6,2x,2,n9w,4,,a,w,2,28,2,7k,,3,,4,,n,5,4,,2b,2,1e,i,q,i,d,,12,8,p,d,18,4,1b,e,10,,1v,e,c,,8,2,1a,,1f,,,3,2,2,5,2,,,15,5,5,2,6k,8,,2,fn4,,kh,g,g,g,a6,2,gt,,6a,,45,5,1ae,3,,2,5,4,14,3,4,,4l,2,fx,4,1t,5,8t,2,25,6,1y,b,1d,4,3e,3,1h,f,15,,2,2,a,4,19,b,7,,1p,3,10,e,g,2,18,,c,3,1c,e,8,4,,2,2k,c,6,,2,,4d,c,l,4,1j,2,,7,2,2,2,3,9,,a,2,2,7,3,5,1v,9,,,2,,,4,,5,,,e,2,2a,i,n,,29,k,6j,7,2,9,r,2,2a,h,2y,d,2t,3,2,a,74,f,6t,6,,2,2,4,,,,2,3x,7,2,7,3,,s,a,14,7,,4,8,,9,b,1a,g,5i,8,5j,8,,8,2a,m,,e,3e,6,3,,,2,,7,,,1u,5,,2,,5,9n,4,9,2,,,1c,7,3,5,n,,44l,,6,f,8ug,i,1xc,5,1n,7,t4,,,1j,7,4,29,,b,2,f57,2,3mp,1a,2,n,f2,5,3,6,8,8,2,7,u,4,44,3,1iz,1j,4,1e,8,,e,,m,5,,f,11s,7,,h,2,7,,2,,5,2s,,4g,7,af,,1p,4,e4,4,72,2,6r,,2,,7,2,5,,d6,7,31,7,240,5".split(",").map((s) => s ? parseInt(s, 36) : 1);
-  for (let i2 = 0, n = 0; i2 < numbers.length; i2++)
-    (i2 % 2 ? rangeTo : rangeFrom).push(n = n + numbers[i2]);
+  for (let i3 = 0, n = 0; i3 < numbers.length; i3++)
+    (i3 % 2 ? rangeTo : rangeFrom).push(n = n + numbers[i3]);
 })();
 function isExtendingChar(code2) {
   if (code2 < 768) return false;
@@ -4672,24 +7678,24 @@ function isRegionalIndicator(code2) {
   return code2 >= 127462 && code2 <= 127487;
 }
 var ZWJ = 8205;
-function findClusterBreak(str, pos, forward = true, includeExtending = true) {
-  return (forward ? nextClusterBreak : prevClusterBreak)(str, pos, includeExtending);
+function findClusterBreak(str2, pos, forward = true, includeExtending = true) {
+  return (forward ? nextClusterBreak : prevClusterBreak)(str2, pos, includeExtending);
 }
-function nextClusterBreak(str, pos, includeExtending) {
-  if (pos == str.length) return pos;
-  if (pos && surrogateLow(str.charCodeAt(pos)) && surrogateHigh(str.charCodeAt(pos - 1))) pos--;
-  let prev = codePointAt(str, pos);
+function nextClusterBreak(str2, pos, includeExtending) {
+  if (pos == str2.length) return pos;
+  if (pos && surrogateLow(str2.charCodeAt(pos)) && surrogateHigh(str2.charCodeAt(pos - 1))) pos--;
+  let prev = codePointAt2(str2, pos);
   pos += codePointSize(prev);
-  while (pos < str.length) {
-    let next = codePointAt(str, pos);
+  while (pos < str2.length) {
+    let next = codePointAt2(str2, pos);
     if (prev == ZWJ || next == ZWJ || includeExtending && isExtendingChar(next)) {
       pos += codePointSize(next);
       prev = next;
     } else if (isRegionalIndicator(next)) {
-      let countBefore = 0, i2 = pos - 2;
-      while (i2 >= 0 && isRegionalIndicator(codePointAt(str, i2))) {
+      let countBefore = 0, i3 = pos - 2;
+      while (i3 >= 0 && isRegionalIndicator(codePointAt2(str2, i3))) {
         countBefore++;
-        i2 -= 2;
+        i3 -= 2;
       }
       if (countBefore % 2 == 0) break;
       else pos += 2;
@@ -4699,18 +7705,18 @@ function nextClusterBreak(str, pos, includeExtending) {
   }
   return pos;
 }
-function prevClusterBreak(str, pos, includeExtending) {
+function prevClusterBreak(str2, pos, includeExtending) {
   while (pos > 1) {
-    let found = nextClusterBreak(str, pos - 2, includeExtending);
+    let found = nextClusterBreak(str2, pos - 2, includeExtending);
     if (found < pos) return found;
     pos--;
   }
   return 0;
 }
-function codePointAt(str, pos) {
-  let code0 = str.charCodeAt(pos);
-  if (!surrogateHigh(code0) || pos + 1 == str.length) return code0;
-  let code1 = str.charCodeAt(pos + 1);
+function codePointAt2(str2, pos) {
+  let code0 = str2.charCodeAt(pos);
+  if (!surrogateHigh(code0) || pos + 1 == str2.length) return code0;
+  let code1 = str2.charCodeAt(pos + 1);
   if (!surrogateLow(code1)) return code0;
   return (code0 - 55296 << 10) + (code1 - 56320) + 65536;
 }
@@ -4887,8 +7893,8 @@ var TextLeaf = class _TextLeaf extends Text {
     return null;
   }
   lineInner(target, isLine, line, offset) {
-    for (let i2 = 0; ; i2++) {
-      let string2 = this.text[i2], end = offset + string2.length;
+    for (let i3 = 0; ; i3++) {
+      let string2 = this.text[i3], end = offset + string2.length;
       if ((isLine ? line : end) >= target)
         return new Line(offset, end, line, string2);
       offset = end + 1;
@@ -4923,9 +7929,9 @@ var TextLeaf = class _TextLeaf extends Text {
   sliceString(from, to = this.length, lineSep = "\n") {
     [from, to] = clip(this, from, to);
     let result = "";
-    for (let pos = 0, i2 = 0; pos <= to && i2 < this.text.length; i2++) {
-      let line = this.text[i2], end = pos + line.length;
-      if (pos > from && i2)
+    for (let pos = 0, i3 = 0; pos <= to && i3 < this.text.length; i3++) {
+      let line = this.text[i3], end = pos + line.length;
+      if (pos > from && i3)
         result += lineSep;
       if (from < end && to > pos)
         result += line.slice(Math.max(0, from - pos), to - pos);
@@ -4966,8 +7972,8 @@ var TextNode = class _TextNode extends Text {
       this.lines += child.lines;
   }
   lineInner(target, isLine, line, offset) {
-    for (let i2 = 0; ; i2++) {
-      let child = this.children[i2], end = offset + child.length, endLine = line + child.lines - 1;
+    for (let i3 = 0; ; i3++) {
+      let child = this.children[i3], end = offset + child.length, endLine = line + child.lines - 1;
       if ((isLine ? endLine : end) >= target)
         return child.lineInner(target, isLine, line, offset);
       offset = end + 1;
@@ -4975,8 +7981,8 @@ var TextNode = class _TextNode extends Text {
     }
   }
   decompose(from, to, target, open) {
-    for (let i2 = 0, pos = 0; pos <= to && i2 < this.children.length; i2++) {
-      let child = this.children[i2], end = pos + child.length;
+    for (let i3 = 0, pos = 0; pos <= to && i3 < this.children.length; i3++) {
+      let child = this.children[i3], end = pos + child.length;
       if (from <= end && to >= pos) {
         let childOpen = open & ((pos <= from ? 1 : 0) | (end >= to ? 2 : 0));
         if (pos >= from && end <= to && !childOpen)
@@ -4990,14 +7996,14 @@ var TextNode = class _TextNode extends Text {
   replace(from, to, text) {
     [from, to] = clip(this, from, to);
     if (text.lines < this.lines)
-      for (let i2 = 0, pos = 0; i2 < this.children.length; i2++) {
-        let child = this.children[i2], end = pos + child.length;
+      for (let i3 = 0, pos = 0; i3 < this.children.length; i3++) {
+        let child = this.children[i3], end = pos + child.length;
         if (from >= pos && to <= end) {
           let updated = child.replace(from - pos, to - pos, text);
           let totalLines = this.lines - child.lines + updated.lines;
           if (updated.lines < totalLines >> 5 - 1 && updated.lines > totalLines >> 5 + 1) {
             let copy = this.children.slice();
-            copy[i2] = updated;
+            copy[i3] = updated;
             return new _TextNode(copy, this.length - (to - from) + text.length);
           }
           return super.replace(pos, end, updated);
@@ -5009,9 +8015,9 @@ var TextNode = class _TextNode extends Text {
   sliceString(from, to = this.length, lineSep = "\n") {
     [from, to] = clip(this, from, to);
     let result = "";
-    for (let i2 = 0, pos = 0; i2 < this.children.length && pos <= to; i2++) {
-      let child = this.children[i2], end = pos + child.length;
-      if (pos > from && i2)
+    for (let i3 = 0, pos = 0; i3 < this.children.length && pos <= to; i3++) {
+      let child = this.children[i3], end = pos + child.length;
+      if (pos > from && i3)
         result += lineSep;
       if (from < end && to > pos)
         result += child.sliceString(from - pos, to - pos, lineSep);
@@ -5094,8 +8100,8 @@ function textLength(text) {
   return length;
 }
 function appendText(text, target, from = 0, to = 1e9) {
-  for (let pos = 0, i2 = 0, first = true; i2 < text.length && pos <= to; i2++) {
-    let line = text[i2], end = pos + line.length;
+  for (let pos = 0, i3 = 0, first = true; i3 < text.length && pos <= to; i3++) {
+    let line = text[i3], end = pos + line.length;
     if (end >= from) {
       if (end > to)
         line = line.slice(0, to - pos);
@@ -5275,8 +8281,8 @@ function clip(text, from, to) {
   from = Math.max(0, Math.min(text.length, from));
   return [from, Math.max(from, Math.min(text.length, to))];
 }
-function findClusterBreak2(str, pos, forward = true, includeExtending = true) {
-  return findClusterBreak(str, pos, forward, includeExtending);
+function findClusterBreak2(str2, pos, forward = true, includeExtending = true) {
+  return findClusterBreak(str2, pos, forward, includeExtending);
 }
 function surrogateLow2(ch) {
   return ch >= 56320 && ch < 57344;
@@ -5284,11 +8290,11 @@ function surrogateLow2(ch) {
 function surrogateHigh2(ch) {
   return ch >= 55296 && ch < 56320;
 }
-function codePointAt2(str, pos) {
-  let code0 = str.charCodeAt(pos);
-  if (!surrogateHigh2(code0) || pos + 1 == str.length)
+function codePointAt3(str2, pos) {
+  let code0 = str2.charCodeAt(pos);
+  if (!surrogateHigh2(code0) || pos + 1 == str2.length)
     return code0;
-  let code1 = str.charCodeAt(pos + 1);
+  let code1 = str2.charCodeAt(pos + 1);
   if (!surrogateLow2(code1))
     return code0;
   return (code0 - 55296 << 10) + (code1 - 56320) + 65536;
@@ -5327,8 +8333,8 @@ var ChangeDesc = class _ChangeDesc {
   */
   get length() {
     let result = 0;
-    for (let i2 = 0; i2 < this.sections.length; i2 += 2)
-      result += this.sections[i2];
+    for (let i3 = 0; i3 < this.sections.length; i3 += 2)
+      result += this.sections[i3];
     return result;
   }
   /**
@@ -5336,9 +8342,9 @@ var ChangeDesc = class _ChangeDesc {
   */
   get newLength() {
     let result = 0;
-    for (let i2 = 0; i2 < this.sections.length; i2 += 2) {
-      let ins = this.sections[i2 + 1];
-      result += ins < 0 ? this.sections[i2] : ins;
+    for (let i3 = 0; i3 < this.sections.length; i3 += 2) {
+      let ins = this.sections[i3 + 1];
+      result += ins < 0 ? this.sections[i3] : ins;
     }
     return result;
   }
@@ -5354,8 +8360,8 @@ var ChangeDesc = class _ChangeDesc {
   the new position in the changed document.
   */
   iterGaps(f) {
-    for (let i2 = 0, posA = 0, posB = 0; i2 < this.sections.length; ) {
-      let len = this.sections[i2++], ins = this.sections[i2++];
+    for (let i3 = 0, posA = 0, posB = 0; i3 < this.sections.length; ) {
+      let len = this.sections[i3++], ins = this.sections[i3++];
       if (ins < 0) {
         f(posA, posB, len);
         posB += len;
@@ -5385,8 +8391,8 @@ var ChangeDesc = class _ChangeDesc {
   */
   get invertedDesc() {
     let sections = [];
-    for (let i2 = 0; i2 < this.sections.length; ) {
-      let len = this.sections[i2++], ins = this.sections[i2++];
+    for (let i3 = 0; i3 < this.sections.length; ) {
+      let len = this.sections[i3++], ins = this.sections[i3++];
       if (ins < 0)
         sections.push(len, ins);
       else
@@ -5413,8 +8419,8 @@ var ChangeDesc = class _ChangeDesc {
   }
   mapPos(pos, assoc = -1, mode = MapMode.Simple) {
     let posA = 0, posB = 0;
-    for (let i2 = 0; i2 < this.sections.length; ) {
-      let len = this.sections[i2++], ins = this.sections[i2++], endA = posA + len;
+    for (let i3 = 0; i3 < this.sections.length; ) {
+      let len = this.sections[i3++], ins = this.sections[i3++], endA = posA + len;
       if (ins < 0) {
         if (endA > pos)
           return posB + (pos - posA);
@@ -5438,8 +8444,8 @@ var ChangeDesc = class _ChangeDesc {
   returned.
   */
   touchesRange(from, to = from) {
-    for (let i2 = 0, pos = 0; i2 < this.sections.length && pos <= to; ) {
-      let len = this.sections[i2++], ins = this.sections[i2++], end = pos + len;
+    for (let i3 = 0, pos = 0; i3 < this.sections.length && pos <= to; ) {
+      let len = this.sections[i3++], ins = this.sections[i3++], end = pos + len;
       if (ins >= 0 && pos <= to && end >= from)
         return pos < from && end > to ? "cover" : true;
       pos = end;
@@ -5451,8 +8457,8 @@ var ChangeDesc = class _ChangeDesc {
   */
   toString() {
     let result = "";
-    for (let i2 = 0; i2 < this.sections.length; ) {
-      let len = this.sections[i2++], ins = this.sections[i2++];
+    for (let i3 = 0; i3 < this.sections.length; ) {
+      let len = this.sections[i3++], ins = this.sections[i3++];
       result += (result ? " " : "") + len + (ins >= 0 ? ":" + ins : "");
     }
     return result;
@@ -5467,10 +8473,10 @@ var ChangeDesc = class _ChangeDesc {
   Create a change desc from its JSON representation (as produced
   by [`toJSON`](https://codemirror.net/6/docs/ref/#state.ChangeDesc.toJSON).
   */
-  static fromJSON(json) {
-    if (!Array.isArray(json) || json.length % 2 || json.some((a3) => typeof a3 != "number"))
+  static fromJSON(json2) {
+    if (!Array.isArray(json2) || json2.length % 2 || json2.some((a3) => typeof a3 != "number"))
       throw new RangeError("Invalid JSON representation of ChangeDesc");
-    return new _ChangeDesc(json);
+    return new _ChangeDesc(json2);
   }
   /**
   @internal
@@ -5505,12 +8511,12 @@ var ChangeSet = class _ChangeSet extends ChangeDesc {
   */
   invert(doc2) {
     let sections = this.sections.slice(), inserted = [];
-    for (let i2 = 0, pos = 0; i2 < sections.length; i2 += 2) {
-      let len = sections[i2], ins = sections[i2 + 1];
+    for (let i3 = 0, pos = 0; i3 < sections.length; i3 += 2) {
+      let len = sections[i3], ins = sections[i3 + 1];
       if (ins >= 0) {
-        sections[i2] = ins;
-        sections[i2 + 1] = len;
-        let index2 = i2 >> 1;
+        sections[i3] = ins;
+        sections[i3 + 1] = len;
+        let index2 = i3 >> 1;
         while (inserted.length < index2)
           inserted.push(Text.empty);
         inserted.push(len ? doc2.slice(pos, pos + len) : Text.empty);
@@ -5569,8 +8575,8 @@ var ChangeSet = class _ChangeSet extends ChangeDesc {
   filter(ranges) {
     let resultSections = [], resultInserted = [], filteredSections = [];
     let iter = new SectionIter(this);
-    done: for (let i2 = 0, pos = 0; ; ) {
-      let next = i2 == ranges.length ? 1e9 : ranges[i2++];
+    done: for (let i3 = 0, pos = 0; ; ) {
+      let next = i3 == ranges.length ? 1e9 : ranges[i3++];
       while (pos < next || pos == next && iter.len == 0) {
         if (iter.done)
           break done;
@@ -5583,7 +8589,7 @@ var ChangeSet = class _ChangeSet extends ChangeDesc {
         iter.forward(len);
         pos += len;
       }
-      let end = ranges[i2++];
+      let end = ranges[i3++];
       while (pos < end) {
         if (iter.done)
           break done;
@@ -5604,14 +8610,14 @@ var ChangeSet = class _ChangeSet extends ChangeDesc {
   */
   toJSON() {
     let parts = [];
-    for (let i2 = 0; i2 < this.sections.length; i2 += 2) {
-      let len = this.sections[i2], ins = this.sections[i2 + 1];
+    for (let i3 = 0; i3 < this.sections.length; i3 += 2) {
+      let len = this.sections[i3], ins = this.sections[i3 + 1];
       if (ins < 0)
         parts.push(len);
       else if (ins == 0)
         parts.push([len]);
       else
-        parts.push([len].concat(this.inserted[i2 >> 1].toJSON()));
+        parts.push([len].concat(this.inserted[i3 >> 1].toJSON()));
     }
     return parts;
   }
@@ -5627,8 +8633,8 @@ var ChangeSet = class _ChangeSet extends ChangeDesc {
         return;
       if (pos < length)
         addSection(sections, length - pos, -1);
-      let set2 = new _ChangeSet(sections, inserted);
-      total = total ? total.compose(set2.map(total)) : set2;
+      let set3 = new _ChangeSet(sections, inserted);
+      total = total ? total.compose(set3.map(total)) : set3;
       sections = [];
       inserted = [];
       pos = 0;
@@ -5673,23 +8679,23 @@ var ChangeSet = class _ChangeSet extends ChangeDesc {
   Create a changeset from its JSON representation (as produced by
   [`toJSON`](https://codemirror.net/6/docs/ref/#state.ChangeSet.toJSON).
   */
-  static fromJSON(json) {
-    if (!Array.isArray(json))
+  static fromJSON(json2) {
+    if (!Array.isArray(json2))
       throw new RangeError("Invalid JSON representation of ChangeSet");
     let sections = [], inserted = [];
-    for (let i2 = 0; i2 < json.length; i2++) {
-      let part = json[i2];
+    for (let i3 = 0; i3 < json2.length; i3++) {
+      let part = json2[i3];
       if (typeof part == "number") {
         sections.push(part, -1);
-      } else if (!Array.isArray(part) || typeof part[0] != "number" || part.some((e, i3) => i3 && typeof e != "string")) {
+      } else if (!Array.isArray(part) || typeof part[0] != "number" || part.some((e, i4) => i4 && typeof e != "string")) {
         throw new RangeError("Invalid JSON representation of ChangeSet");
       } else if (part.length == 1) {
         sections.push(part[0], 0);
       } else {
-        while (inserted.length < i2)
+        while (inserted.length < i3)
           inserted.push(Text.empty);
-        inserted[i2] = Text.of(part.slice(1));
-        sections.push(part[0], inserted[i2].length);
+        inserted[i3] = Text.of(part.slice(1));
+        sections.push(part[0], inserted[i3].length);
       }
     }
     return new _ChangeSet(sections, inserted);
@@ -5729,8 +8735,8 @@ function addInsert(values, sections, value) {
 }
 function iterChanges(desc, f, individual) {
   let inserted = desc.inserted;
-  for (let posA = 0, posB = 0, i2 = 0; i2 < desc.sections.length; ) {
-    let len = desc.sections[i2++], ins = desc.sections[i2++];
+  for (let posA = 0, posB = 0, i3 = 0; i3 < desc.sections.length; ) {
+    let len = desc.sections[i3++], ins = desc.sections[i3++];
     if (ins < 0) {
       posA += len;
       posB += len;
@@ -5740,11 +8746,11 @@ function iterChanges(desc, f, individual) {
         endA += len;
         endB += ins;
         if (ins && inserted)
-          text = text.append(inserted[i2 - 2 >> 1]);
-        if (individual || i2 == desc.sections.length || desc.sections[i2 + 1] < 0)
+          text = text.append(inserted[i3 - 2 >> 1]);
+        if (individual || i3 == desc.sections.length || desc.sections[i3 + 1] < 0)
           break;
-        len = desc.sections[i2++];
-        ins = desc.sections[i2++];
+        len = desc.sections[i3++];
+        ins = desc.sections[i3++];
       }
       f(posA, endA, posB, endB, text);
       posA = endA;
@@ -5845,8 +8851,8 @@ function composeSets(setA, setB, mkSet = false) {
   }
 }
 var SectionIter = class {
-  constructor(set2) {
-    this.set = set2;
+  constructor(set3) {
+    this.set = set3;
     this.i = 0;
     this.next();
   }
@@ -5987,10 +8993,10 @@ var SelectionRange = class _SelectionRange {
   Convert a JSON representation of a range to a `SelectionRange`
   instance.
   */
-  static fromJSON(json) {
-    if (!json || typeof json.anchor != "number" || typeof json.head != "number")
+  static fromJSON(json2) {
+    if (!json2 || typeof json2.anchor != "number" || typeof json2.head != "number")
       throw new RangeError("Invalid JSON representation for SelectionRange");
-    return EditorSelection.range(json.anchor, json.head);
+    return EditorSelection.range(json2.anchor, json2.head);
   }
   /**
   @internal
@@ -6022,8 +9028,8 @@ var EditorSelection = class _EditorSelection {
   eq(other, includeAssoc = false) {
     if (this.ranges.length != other.ranges.length || this.mainIndex != other.mainIndex)
       return false;
-    for (let i2 = 0; i2 < this.ranges.length; i2++)
-      if (!this.ranges[i2].eq(other.ranges[i2], includeAssoc))
+    for (let i3 = 0; i3 < this.ranges.length; i3++)
+      if (!this.ranges[i3].eq(other.ranges[i3], includeAssoc))
         return false;
     return true;
   }
@@ -6067,10 +9073,10 @@ var EditorSelection = class _EditorSelection {
   /**
   Create a selection from a JSON representation.
   */
-  static fromJSON(json) {
-    if (!json || !Array.isArray(json.ranges) || typeof json.main != "number" || json.main >= json.ranges.length)
+  static fromJSON(json2) {
+    if (!json2 || !Array.isArray(json2.ranges) || typeof json2.main != "number" || json2.main >= json2.ranges.length)
       throw new RangeError("Invalid JSON representation for EditorSelection");
-    return new _EditorSelection(json.ranges.map((r) => SelectionRange.fromJSON(r)), json.main);
+    return new _EditorSelection(json2.ranges.map((r) => SelectionRange.fromJSON(r)), json2.main);
   }
   /**
   Create a selection holding a single range.
@@ -6085,8 +9091,8 @@ var EditorSelection = class _EditorSelection {
   static create(ranges, mainIndex = 0) {
     if (ranges.length == 0)
       throw new RangeError("A selection needs at least one range");
-    for (let pos = 0, i2 = 0; i2 < ranges.length; i2++) {
-      let range = ranges[i2];
+    for (let pos = 0, i3 = 0; i3 < ranges.length; i3++) {
+      let range = ranges[i3];
       if (range.empty ? range.from <= pos : range.from < pos)
         return _EditorSelection.normalized(ranges.slice(), mainIndex);
       pos = range.to;
@@ -6125,13 +9131,13 @@ var EditorSelection = class _EditorSelection {
     let main = ranges[mainIndex];
     ranges.sort((a3, b) => a3.from - b.from);
     mainIndex = ranges.indexOf(main);
-    for (let i2 = 1; i2 < ranges.length; i2++) {
-      let range = ranges[i2], prev = ranges[i2 - 1];
+    for (let i3 = 1; i3 < ranges.length; i3++) {
+      let range = ranges[i3], prev = ranges[i3 - 1];
       if (range.empty ? range.from <= prev.to : range.from < prev.to) {
         let from = prev.from, to = Math.max(range.to, prev.to);
-        if (i2 <= mainIndex)
+        if (i3 <= mainIndex)
           mainIndex--;
-        ranges.splice(--i2, 2, range.anchor > range.head ? _EditorSelection.range(to, from) : _EditorSelection.range(from, to));
+        ranges.splice(--i3, 2, range.anchor > range.head ? _EditorSelection.range(to, from) : _EditorSelection.range(from, to));
       }
     }
     return new _EditorSelection(ranges, mainIndex);
@@ -6195,20 +9201,20 @@ var Facet = class _Facet {
       throw new Error("Can't compute a static facet");
     return new FacetProvider(deps, this, 2, get2);
   }
-  from(field, get2) {
+  from(field2, get2) {
     if (!get2)
       get2 = (x3) => x3;
-    return this.compute([field], (state) => get2(state.field(field)));
+    return this.compute([field2], (state) => get2(state.field(field2)));
   }
 };
 function sameArray(a3, b) {
-  return a3 == b || a3.length == b.length && a3.every((e, i2) => e === b[i2]);
+  return a3 == b || a3.length == b.length && a3.every((e, i3) => e === b[i3]);
 }
 var FacetProvider = class {
-  constructor(dependencies, facet, type, value) {
+  constructor(dependencies, facet, type2, value) {
     this.dependencies = dependencies;
     this.facet = facet;
-    this.type = type;
+    this.type = type2;
     this.value = value;
     this.id = nextID++;
   }
@@ -6266,8 +9272,8 @@ var FacetProvider = class {
 function compareArray(a3, b, compare2) {
   if (a3.length != b.length)
     return false;
-  for (let i2 = 0; i2 < a3.length; i2++)
-    if (!compare2(a3[i2], b[i2]))
+  for (let i3 = 0; i3 < a3.length; i3++)
+    if (!compare2(a3[i3], b[i3]))
       return false;
   return true;
 }
@@ -6285,9 +9291,9 @@ function dynamicFacetSlot(addresses, facet, providers) {
   let idx = addresses[facet.id] >> 1;
   function get2(state) {
     let values = [];
-    for (let i2 = 0; i2 < providerAddrs.length; i2++) {
-      let value = getAddr(state, providerAddrs[i2]);
-      if (providerTypes[i2] == 2)
+    for (let i3 = 0; i3 < providerAddrs.length; i3++) {
+      let value = getAddr(state, providerAddrs[i3]);
+      if (providerTypes[i3] == 2)
         for (let val of value)
           values.push(val);
       else
@@ -6342,13 +9348,13 @@ var StateField = class _StateField {
   Define a state field.
   */
   static define(config) {
-    let field = new _StateField(nextID++, config.create, config.update, config.compare || ((a3, b) => a3 === b), config);
+    let field2 = new _StateField(nextID++, config.create, config.update, config.compare || ((a3, b) => a3 === b), config);
     if (config.provide)
-      field.provides = config.provide(field);
-    return field;
+      field2.provides = config.provide(field2);
+    return field2;
   }
   create(state) {
-    let init = state.facet(initField).find((i2) => i2.field == this);
+    let init = state.facet(initField).find((i3) => i3.field == this);
     return ((init === null || init === void 0 ? void 0 : init.create) || this.createF)(state);
   }
   /**
@@ -6371,7 +9377,7 @@ var StateField = class _StateField {
       },
       reconfigure: (state, oldState) => {
         let init = state.facet(initField), oldInit = oldState.facet(initField), reInit;
-        if ((reInit = init.find((i2) => i2.field == this)) && reInit != oldInit.find((i2) => i2.field == this)) {
+        if ((reInit = init.find((i3) => i3.field == this)) && reInit != oldInit.find((i3) => i3.field == this)) {
           state.values[idx] = reInit.create(state);
           return 1;
         }
@@ -6504,9 +9510,9 @@ var Configuration = class _Configuration {
     let address = /* @__PURE__ */ Object.create(null);
     let staticValues = [];
     let dynamicSlots = [];
-    for (let field of fields) {
-      address[field.id] = dynamicSlots.length << 1;
-      dynamicSlots.push((a3) => field.slot(a3));
+    for (let field2 of fields) {
+      address[field2.id] = dynamicSlots.length << 1;
+      dynamicSlots.push((a3) => field2.slot(a3));
     }
     let oldFacets = oldState === null || oldState === void 0 ? void 0 : oldState.config.facets;
     for (let id in facets) {
@@ -6622,8 +9628,8 @@ var Annotation = class {
   /**
   @internal
   */
-  constructor(type, value) {
-    this.type = type;
+  constructor(type2, value) {
+    this.type = type2;
     this.value = value;
   }
   /**
@@ -6645,8 +9651,8 @@ var StateEffectType = class {
   /**
   @internal
   */
-  constructor(map) {
-    this.map = map;
+  constructor(map2) {
+    this.map = map2;
   }
   /**
   Create a [state effect](https://codemirror.net/6/docs/ref/#state.StateEffect) instance of this
@@ -6660,8 +9666,8 @@ var StateEffect = class _StateEffect {
   /**
   @internal
   */
-  constructor(type, value) {
-    this.type = type;
+  constructor(type2, value) {
+    this.type = type2;
     this.value = value;
   }
   /**
@@ -6676,8 +9682,8 @@ var StateEffect = class _StateEffect {
   Tells you whether this effect object is of a given
   [type](https://codemirror.net/6/docs/ref/#state.StateEffectType).
   */
-  is(type) {
-    return this.type == type;
+  is(type2) {
+    return this.type == type2;
   }
   /**
   Define a new effect type. The type parameter indicates the type
@@ -6761,9 +9767,9 @@ var Transaction = class _Transaction {
   /**
   Get the value of the given annotation type, if any.
   */
-  annotation(type) {
+  annotation(type2) {
     for (let ann of this.annotations)
-      if (ann.type == type)
+      if (ann.type == type2)
         return ann.value;
     return void 0;
   }
@@ -6852,11 +9858,11 @@ function resolveTransaction(state, specs, filter) {
   let s = resolveTransactionInner(state, specs.length ? specs[0] : {}, state.doc.length);
   if (specs.length && specs[0].filter === false)
     filter = false;
-  for (let i2 = 1; i2 < specs.length; i2++) {
-    if (specs[i2].filter === false)
+  for (let i3 = 1; i3 < specs.length; i3++) {
+    if (specs[i3].filter === false)
       filter = false;
-    let seq = !!specs[i2].sequential;
-    s = mergeTransaction(s, resolveTransactionInner(state, specs[i2], seq ? s.changes.newLength : state.doc.length), seq);
+    let seq2 = !!specs[i3].sequential;
+    s = mergeTransaction(s, resolveTransactionInner(state, specs[i3], seq2 ? s.changes.newLength : state.doc.length), seq2);
   }
   let tr = Transaction.create(state, s.changes, s.selection, s.effects, s.annotations, s.scrollIntoView);
   return extendTransaction(filter ? filterTransaction(tr) : tr);
@@ -6886,8 +9892,8 @@ function filterTransaction(tr) {
     tr = Transaction.create(state, changes, tr.selection && tr.selection.map(back), StateEffect.mapEffects(tr.effects, back), tr.annotations, tr.scrollIntoView);
   }
   let filters = state.facet(transactionFilter);
-  for (let i2 = filters.length - 1; i2 >= 0; i2--) {
-    let filtered = filters[i2](tr);
+  for (let i3 = filters.length - 1; i3 >= 0; i3--) {
+    let filtered = filters[i3](tr);
     if (filtered instanceof Transaction)
       tr = filtered;
     else if (Array.isArray(filtered) && filtered.length == 1 && filtered[0] instanceof Transaction)
@@ -6899,8 +9905,8 @@ function filterTransaction(tr) {
 }
 function extendTransaction(tr) {
   let state = tr.startState, extenders = state.facet(transactionExtender), spec = tr;
-  for (let i2 = extenders.length - 1; i2 >= 0; i2--) {
-    let extension = extenders[i2](tr);
+  for (let i3 = extenders.length - 1; i3 >= 0; i3--) {
+    let extension = extenders[i3](tr);
     if (extension && Object.keys(extension).length)
       spec = mergeTransaction(spec, resolveTransactionInner(state, extension, tr.changes.newLength), true);
   }
@@ -6922,11 +9928,11 @@ try {
   wordChar = /* @__PURE__ */ new RegExp("[\\p{Alphabetic}\\p{Number}_]", "u");
 } catch (_) {
 }
-function hasWordChar(str) {
+function hasWordChar(str2) {
   if (wordChar)
-    return wordChar.test(str);
-  for (let i2 = 0; i2 < str.length; i2++) {
-    let ch = str[i2];
+    return wordChar.test(str2);
+  for (let i3 = 0; i3 < str2.length; i3++) {
+    let ch = str2[i3];
     if (/\w/.test(ch) || ch > "\x80" && (ch.toUpperCase() != ch.toLowerCase() || nonASCIISingleCaseWordChar.test(ch)))
       return true;
   }
@@ -6938,8 +9944,8 @@ function makeCategorizer(wordChars) {
       return CharCategory.Space;
     if (hasWordChar(char))
       return CharCategory.Word;
-    for (let i2 = 0; i2 < wordChars.length; i2++)
-      if (char.indexOf(wordChars[i2]) > -1)
+    for (let i3 = 0; i3 < wordChars.length; i3++)
+      if (char.indexOf(wordChars[i3]) > -1)
         return CharCategory.Word;
     return CharCategory.Other;
   };
@@ -6954,12 +9960,12 @@ var EditorState = class _EditorState {
     this.computeSlot = computeSlot;
     if (tr)
       tr._state = this;
-    for (let i2 = 0; i2 < this.config.dynamicSlots.length; i2++)
-      ensureAddr(this, i2 << 1);
+    for (let i3 = 0; i3 < this.config.dynamicSlots.length; i3++)
+      ensureAddr(this, i3 << 1);
     this.computeSlot = null;
   }
-  field(field, require2 = true) {
-    let addr = this.config.address[field.id];
+  field(field2, require2 = true) {
+    let addr = this.config.address[field2.id];
     if (addr == null) {
       if (require2)
         throw new RangeError("Field is not present in this state");
@@ -7046,10 +10052,10 @@ var EditorState = class _EditorState {
     let result1 = f(sel.ranges[0]);
     let changes = this.changes(result1.changes), ranges = [result1.range];
     let effects = asArray(result1.effects);
-    for (let i2 = 1; i2 < sel.ranges.length; i2++) {
-      let result = f(sel.ranges[i2]);
+    for (let i3 = 1; i3 < sel.ranges.length; i3++) {
+      let result = f(sel.ranges[i3]);
       let newChanges = this.changes(result.changes), newMapped = newChanges.map(changes);
-      for (let j = 0; j < i2; j++)
+      for (let j = 0; j < i3; j++)
         ranges[j] = ranges[j].map(newMapped);
       let mapBy = changes.mapDesc(newChanges, true);
       ranges.push(result.range.map(mapBy));
@@ -7121,20 +10127,20 @@ var EditorState = class _EditorState {
   to [`toJSON`](https://codemirror.net/6/docs/ref/#state.EditorState.toJSON) when serializing as
   third argument.
   */
-  static fromJSON(json, config = {}, fields) {
-    if (!json || typeof json.doc != "string")
+  static fromJSON(json2, config = {}, fields) {
+    if (!json2 || typeof json2.doc != "string")
       throw new RangeError("Invalid JSON representation for EditorState");
     let fieldInit = [];
     if (fields)
       for (let prop in fields) {
-        if (Object.prototype.hasOwnProperty.call(json, prop)) {
-          let field = fields[prop], value = json[prop];
-          fieldInit.push(field.init((state) => field.spec.fromJSON(value, state)));
+        if (Object.prototype.hasOwnProperty.call(json2, prop)) {
+          let field2 = fields[prop], value = json2[prop];
+          fieldInit.push(field2.init((state) => field2.spec.fromJSON(value, state)));
         }
       }
     return _EditorState.create({
-      doc: json.doc,
-      selection: EditorSelection.fromJSON(json.selection),
+      doc: json2.doc,
+      selection: EditorSelection.fromJSON(json2.selection),
       extensions: config.extensions ? fieldInit.concat([config.extensions]) : fieldInit
     });
   }
@@ -7184,16 +10190,16 @@ var EditorState = class _EditorState {
   literal dollar sign.
   */
   phrase(phrase, ...insert2) {
-    for (let map of this.facet(_EditorState.phrases))
-      if (Object.prototype.hasOwnProperty.call(map, phrase)) {
-        phrase = map[phrase];
+    for (let map2 of this.facet(_EditorState.phrases))
+      if (Object.prototype.hasOwnProperty.call(map2, phrase)) {
+        phrase = map2[phrase];
         break;
       }
     if (insert2.length)
-      phrase = phrase.replace(/\$(\$|\d*)/g, (m3, i2) => {
-        if (i2 == "$")
+      phrase = phrase.replace(/\$(\$|\d*)/g, (m3, i3) => {
+        if (i3 == "$")
           return "$";
-        let n = +(i2 || 1);
+        let n = +(i3 || 1);
         return !n || n > insert2.length ? m3 : insert2[n - 1];
       });
     return phrase;
@@ -7367,14 +10373,14 @@ var Chunk = class _Chunk {
     }
   }
   between(offset, from, to, f) {
-    for (let i2 = this.findIndex(from, -1e9, true), e = this.findIndex(to, 1e9, false, i2); i2 < e; i2++)
-      if (f(this.from[i2] + offset, this.to[i2] + offset, this.value[i2]) === false)
+    for (let i3 = this.findIndex(from, -1e9, true), e = this.findIndex(to, 1e9, false, i3); i3 < e; i3++)
+      if (f(this.from[i3] + offset, this.to[i3] + offset, this.value[i3]) === false)
         return false;
   }
   map(offset, changes) {
     let value = [], from = [], to = [], newPos = -1, maxPoint = -1;
-    for (let i2 = 0; i2 < this.value.length; i2++) {
-      let val = this.value[i2], curFrom = this.from[i2] + offset, curTo = this.to[i2] + offset, newFrom, newTo;
+    for (let i3 = 0; i3 < this.value.length; i3++) {
+      let val = this.value[i3], curFrom = this.from[i3] + offset, curTo = this.to[i3] + offset, newFrom, newTo;
       if (curFrom == curTo) {
         let mapped = changes.mapPos(curFrom, val.startSide, val.mapMode);
         if (mapped == null)
@@ -7459,14 +10465,14 @@ var RangeSet = class _RangeSet {
       add2 = add2.slice().sort(cmpRange);
     if (this.isEmpty)
       return add2.length ? _RangeSet.of(add2) : this;
-    let cur2 = new LayerCursor(this, null, -1).goto(0), i2 = 0, spill = [];
+    let cur2 = new LayerCursor(this, null, -1).goto(0), i3 = 0, spill = [];
     let builder = new RangeSetBuilder();
-    while (cur2.value || i2 < add2.length) {
-      if (i2 < add2.length && (cur2.from - add2[i2].from || cur2.startSide - add2[i2].value.startSide) >= 0) {
-        let range = add2[i2++];
+    while (cur2.value || i3 < add2.length) {
+      if (i3 < add2.length && (cur2.from - add2[i3].from || cur2.startSide - add2[i3].value.startSide) >= 0) {
+        let range = add2[i3++];
         if (!builder.addInner(range.from, range.to, range.value))
           spill.push(range);
-      } else if (cur2.rangeIndex == 1 && cur2.chunkIndex < this.chunk.length && (i2 == add2.length || this.chunkEnd(cur2.chunkIndex) < add2[i2].from) && (!filter || filterFrom > this.chunkEnd(cur2.chunkIndex) || filterTo < this.chunkPos[cur2.chunkIndex]) && builder.addChunk(this.chunkPos[cur2.chunkIndex], this.chunk[cur2.chunkIndex])) {
+      } else if (cur2.rangeIndex == 1 && cur2.chunkIndex < this.chunk.length && (i3 == add2.length || this.chunkEnd(cur2.chunkIndex) < add2[i3].from) && (!filter || filterFrom > this.chunkEnd(cur2.chunkIndex) || filterTo < this.chunkPos[cur2.chunkIndex]) && builder.addChunk(this.chunkPos[cur2.chunkIndex], this.chunk[cur2.chunkIndex])) {
         cur2.nextChunk();
       } else {
         if (!filter || filterFrom > cur2.to || filterTo < cur2.from || filter(cur2.from, cur2.to, cur2.value)) {
@@ -7485,8 +10491,8 @@ var RangeSet = class _RangeSet {
     if (changes.empty || this.isEmpty)
       return this;
     let chunks = [], chunkPos = [], maxPoint = -1;
-    for (let i2 = 0; i2 < this.chunk.length; i2++) {
-      let start = this.chunkPos[i2], chunk = this.chunk[i2];
+    for (let i3 = 0; i3 < this.chunk.length; i3++) {
+      let start = this.chunkPos[i3], chunk = this.chunk[i3];
       let touch = changes.touchesRange(start, start + chunk.length);
       if (touch === false) {
         maxPoint = Math.max(maxPoint, chunk.maxPoint);
@@ -7513,8 +10519,8 @@ var RangeSet = class _RangeSet {
   between(from, to, f) {
     if (this.isEmpty)
       return;
-    for (let i2 = 0; i2 < this.chunk.length; i2++) {
-      let start = this.chunkPos[i2], chunk = this.chunk[i2];
+    for (let i3 = 0; i3 < this.chunk.length; i3++) {
+      let start = this.chunkPos[i3], chunk = this.chunk[i3];
       if (to >= start && from <= start + chunk.length && chunk.between(start, from - start, to - start, f) === false)
         return;
     }
@@ -7545,8 +10551,8 @@ var RangeSet = class _RangeSet {
   to notify it of possible differences.
   */
   static compare(oldSets, newSets, textDiff, comparator, minPointSize = -1) {
-    let a3 = oldSets.filter((set2) => set2.maxPoint > 0 || !set2.isEmpty && set2.maxPoint >= minPointSize);
-    let b = newSets.filter((set2) => set2.maxPoint > 0 || !set2.isEmpty && set2.maxPoint >= minPointSize);
+    let a3 = oldSets.filter((set3) => set3.maxPoint > 0 || !set3.isEmpty && set3.maxPoint >= minPointSize);
+    let b = newSets.filter((set3) => set3.maxPoint > 0 || !set3.isEmpty && set3.maxPoint >= minPointSize);
     let sharedChunks = findSharedChunks(a3, b, textDiff);
     let sideA = new SpanCursor(a3, sharedChunks, minPointSize);
     let sideB = new SpanCursor(b, sharedChunks, minPointSize);
@@ -7561,8 +10567,8 @@ var RangeSet = class _RangeSet {
   static eq(oldSets, newSets, from = 0, to) {
     if (to == null)
       to = 1e9 - 1;
-    let a3 = oldSets.filter((set2) => !set2.isEmpty && newSets.indexOf(set2) < 0);
-    let b = newSets.filter((set2) => !set2.isEmpty && oldSets.indexOf(set2) < 0);
+    let a3 = oldSets.filter((set3) => !set3.isEmpty && newSets.indexOf(set3) < 0);
+    let b = newSets.filter((set3) => !set3.isEmpty && oldSets.indexOf(set3) < 0);
     if (a3.length != b.length)
       return false;
     if (!a3.length)
@@ -7625,8 +10631,8 @@ var RangeSet = class _RangeSet {
     if (!sets.length)
       return _RangeSet.empty;
     let result = sets[sets.length - 1];
-    for (let i2 = sets.length - 2; i2 >= 0; i2--) {
-      for (let layer2 = sets[i2]; layer2 != _RangeSet.empty; layer2 = layer2.nextLayer)
+    for (let i3 = sets.length - 2; i3 >= 0; i3--) {
+      for (let layer2 = sets[i3]; layer2 != _RangeSet.empty; layer2 = layer2.nextLayer)
         result = new _RangeSet(layer2.chunkPos, layer2.chunk, result, Math.max(layer2.maxPoint, result.maxPoint));
     }
     return result;
@@ -7635,8 +10641,8 @@ var RangeSet = class _RangeSet {
 RangeSet.empty = /* @__PURE__ */ new RangeSet([], [], null, -1);
 function lazySort(ranges) {
   if (ranges.length > 1)
-    for (let prev = ranges[0], i2 = 1; i2 < ranges.length; i2++) {
-      let cur2 = ranges[i2];
+    for (let prev = ranges[0], i3 = 1; i3 < ranges.length; i3++) {
+      let cur2 = ranges[i3];
       if (cmpRange(prev, cur2) > 0)
         return ranges.slice().sort(cmpRange);
       prev = cur2;
@@ -7744,16 +10750,16 @@ var RangeSetBuilder = class _RangeSetBuilder {
 };
 function findSharedChunks(a3, b, textDiff) {
   let inA = /* @__PURE__ */ new Map();
-  for (let set2 of a3)
-    for (let i2 = 0; i2 < set2.chunk.length; i2++)
-      if (set2.chunk[i2].maxPoint <= 0)
-        inA.set(set2.chunk[i2], set2.chunkPos[i2]);
+  for (let set3 of a3)
+    for (let i3 = 0; i3 < set3.chunk.length; i3++)
+      if (set3.chunk[i3].maxPoint <= 0)
+        inA.set(set3.chunk[i3], set3.chunkPos[i3]);
   let shared = /* @__PURE__ */ new Set();
-  for (let set2 of b)
-    for (let i2 = 0; i2 < set2.chunk.length; i2++) {
-      let known = inA.get(set2.chunk[i2]);
-      if (known != null && (textDiff ? textDiff.mapPos(known) : known) == set2.chunkPos[i2] && !(textDiff === null || textDiff === void 0 ? void 0 : textDiff.touchesRange(known, known + set2.chunk[i2].length)))
-        shared.add(set2.chunk[i2]);
+  for (let set3 of b)
+    for (let i3 = 0; i3 < set3.chunk.length; i3++) {
+      let known = inA.get(set3.chunk[i3]);
+      if (known != null && (textDiff ? textDiff.mapPos(known) : known) == set3.chunkPos[i3] && !(textDiff === null || textDiff === void 0 ? void 0 : textDiff.touchesRange(known, known + set3.chunk[i3].length)))
+        shared.add(set3.chunk[i3]);
     }
   return shared;
 }
@@ -7839,10 +10845,10 @@ var HeapCursor = class _HeapCursor {
   }
   static from(sets, skip = null, minPoint = -1) {
     let heap = [];
-    for (let i2 = 0; i2 < sets.length; i2++) {
-      for (let cur2 = sets[i2]; !cur2.isEmpty; cur2 = cur2.nextLayer) {
+    for (let i3 = 0; i3 < sets.length; i3++) {
+      for (let cur2 = sets[i3]; !cur2.isEmpty; cur2 = cur2.nextLayer) {
         if (cur2.maxPoint >= minPoint)
-          heap.push(new LayerCursor(cur2, skip, minPoint, i2));
+          heap.push(new LayerCursor(cur2, skip, minPoint, i3));
       }
     }
     return heap.length == 1 ? heap[0] : new _HeapCursor(heap);
@@ -7853,16 +10859,16 @@ var HeapCursor = class _HeapCursor {
   goto(pos, side = -1e9) {
     for (let cur2 of this.heap)
       cur2.goto(pos, side);
-    for (let i2 = this.heap.length >> 1; i2 >= 0; i2--)
-      heapBubble(this.heap, i2);
+    for (let i3 = this.heap.length >> 1; i3 >= 0; i3--)
+      heapBubble(this.heap, i3);
     this.next();
     return this;
   }
   forward(pos, side) {
     for (let cur2 of this.heap)
       cur2.forward(pos, side);
-    for (let i2 = this.heap.length >> 1; i2 >= 0; i2--)
-      heapBubble(this.heap, i2);
+    for (let i3 = this.heap.length >> 1; i3 >= 0; i3--)
+      heapBubble(this.heap, i3);
     if ((this.to - pos || this.value.endSide - side) < 0)
       this.next();
   }
@@ -7937,14 +10943,14 @@ var SpanCursor = class {
     this.minActive = findMinIndex(this.active, this.activeTo);
   }
   addActive(trackOpen) {
-    let i2 = 0, { value, to, rank } = this.cursor;
-    while (i2 < this.activeRank.length && (rank - this.activeRank[i2] || to - this.activeTo[i2]) > 0)
-      i2++;
-    insert(this.active, i2, value);
-    insert(this.activeTo, i2, to);
-    insert(this.activeRank, i2, rank);
+    let i3 = 0, { value, to, rank } = this.cursor;
+    while (i3 < this.activeRank.length && (rank - this.activeRank[i3] || to - this.activeTo[i3]) > 0)
+      i3++;
+    insert(this.active, i3, value);
+    insert(this.activeTo, i3, to);
+    insert(this.activeRank, i3, rank);
     if (trackOpen)
-      insert(trackOpen, i2, this.cursor.from);
+      insert(trackOpen, i3, this.cursor.from);
     this.minActive = findMinIndex(this.active, this.activeTo);
   }
   // After calling this, if `this.point` != null, the next range is a
@@ -7992,7 +10998,7 @@ var SpanCursor = class {
     }
     if (trackOpen) {
       this.openStart = 0;
-      for (let i2 = trackOpen.length - 1; i2 >= 0 && trackOpen[i2] < from; i2--)
+      for (let i3 = trackOpen.length - 1; i3 >= 0 && trackOpen[i3] < from; i3--)
         this.openStart++;
     }
   }
@@ -8000,17 +11006,17 @@ var SpanCursor = class {
     if (!this.active.length)
       return this.active;
     let active = [];
-    for (let i2 = this.active.length - 1; i2 >= 0; i2--) {
-      if (this.activeRank[i2] < this.pointRank)
+    for (let i3 = this.active.length - 1; i3 >= 0; i3--) {
+      if (this.activeRank[i3] < this.pointRank)
         break;
-      if (this.activeTo[i2] > to || this.activeTo[i2] == to && this.active[i2].endSide >= this.point.endSide)
-        active.push(this.active[i2]);
+      if (this.activeTo[i3] > to || this.activeTo[i3] == to && this.active[i3].endSide >= this.point.endSide)
+        active.push(this.active[i3]);
     }
     return active.reverse();
   }
   openEnd(to) {
     let open = 0;
-    for (let i2 = this.activeTo.length - 1; i2 >= 0 && this.activeTo[i2] > to; i2--)
+    for (let i3 = this.activeTo.length - 1; i3 >= 0 && this.activeTo[i3] > to; i3--)
       open++;
     return open;
   }
@@ -8049,51 +11055,51 @@ function compare(a3, startA, b, startB, length, comparator) {
 function sameValues(a3, b) {
   if (a3.length != b.length)
     return false;
-  for (let i2 = 0; i2 < a3.length; i2++)
-    if (a3[i2] != b[i2] && !cmpVal(a3[i2], b[i2]))
+  for (let i3 = 0; i3 < a3.length; i3++)
+    if (a3[i3] != b[i3] && !cmpVal(a3[i3], b[i3]))
       return false;
   return true;
 }
 function remove(array, index2) {
-  for (let i2 = index2, e = array.length - 1; i2 < e; i2++)
-    array[i2] = array[i2 + 1];
+  for (let i3 = index2, e = array.length - 1; i3 < e; i3++)
+    array[i3] = array[i3 + 1];
   array.pop();
 }
 function insert(array, index2, value) {
-  for (let i2 = array.length - 1; i2 >= index2; i2--)
-    array[i2 + 1] = array[i2];
+  for (let i3 = array.length - 1; i3 >= index2; i3--)
+    array[i3 + 1] = array[i3];
   array[index2] = value;
 }
 function findMinIndex(value, array) {
   let found = -1, foundPos = 1e9;
-  for (let i2 = 0; i2 < array.length; i2++)
-    if ((array[i2] - foundPos || value[i2].endSide - value[found].endSide) < 0) {
-      found = i2;
-      foundPos = array[i2];
+  for (let i3 = 0; i3 < array.length; i3++)
+    if ((array[i3] - foundPos || value[i3].endSide - value[found].endSide) < 0) {
+      found = i3;
+      foundPos = array[i3];
     }
   return found;
 }
 function countColumn(string2, tabSize, to = string2.length) {
   let n = 0;
-  for (let i2 = 0; i2 < to && i2 < string2.length; ) {
-    if (string2.charCodeAt(i2) == 9) {
+  for (let i3 = 0; i3 < to && i3 < string2.length; ) {
+    if (string2.charCodeAt(i3) == 9) {
       n += tabSize - n % tabSize;
-      i2++;
+      i3++;
     } else {
       n++;
-      i2 = findClusterBreak2(string2, i2);
+      i3 = findClusterBreak2(string2, i3);
     }
   }
   return n;
 }
 function findColumn(string2, col, tabSize, strict) {
-  for (let i2 = 0, n = 0; ; ) {
+  for (let i3 = 0, n = 0; ; ) {
     if (n >= col)
-      return i2;
-    if (i2 == string2.length)
+      return i3;
+    if (i3 == string2.length)
       break;
-    n += string2.charCodeAt(i2) == 9 ? tabSize - n % tabSize : 1;
-    i2 = findClusterBreak2(string2, i2);
+    n += string2.charCodeAt(i3) == 9 ? tabSize - n % tabSize : 1;
+    i3 = findClusterBreak2(string2, i3);
   }
   return strict === true ? -1 : string2.length;
 }
@@ -8168,10 +11174,10 @@ var StyleModule = class {
   // If a Content Security Policy nonce is provided, it is added to
   // the `<style>` tag generated by the library.
   static mount(root, modules, options) {
-    let set2 = root[SET], nonce = options && options.nonce;
-    if (!set2) set2 = new StyleSet(root, nonce);
-    else if (nonce) set2.setNonce(nonce);
-    set2.mount(Array.isArray(modules) ? modules : [modules], root);
+    let set3 = root[SET], nonce = options && options.nonce;
+    if (!set3) set3 = new StyleSet(root, nonce);
+    else if (nonce) set3.setNonce(nonce);
+    set3.mount(Array.isArray(modules) ? modules : [modules], root);
   }
 };
 var adoptedSet = /* @__PURE__ */ new Map();
@@ -8194,8 +11200,8 @@ var StyleSet = class {
     let sheet = this.sheet;
     let pos = 0, j = 0;
     let changed = false;
-    for (let i2 = 0; i2 < modules.length; i2++) {
-      let mod = modules[i2], index2 = this.modules.indexOf(mod);
+    for (let i3 = 0; i3 < modules.length; i3++) {
+      let mod = modules[i3], index2 = this.modules.indexOf(mod);
       if (index2 < j && index2 > -1) {
         this.modules.splice(index2, 1);
         changed = true;
@@ -8219,8 +11225,8 @@ var StyleSet = class {
     } else {
       if (changed) {
         let text = "";
-        for (let i2 = 0; i2 < this.modules.length; i2++)
-          text += this.modules[i2].getRules() + "\n";
+        for (let i3 = 0; i3 < this.modules.length; i3++)
+          text += this.modules[i3].getRules() + "\n";
         this.styleTag.textContent = text;
       }
       let target = root.head || root;
@@ -8317,15 +11323,15 @@ var shift = {
 };
 var mac = typeof navigator != "undefined" && /Mac/.test(navigator.platform);
 var ie = typeof navigator != "undefined" && /MSIE \d|Trident\/(?:[7-9]|\d{2,})\..*rv:(\d+)/.exec(navigator.userAgent);
-for (i = 0; i < 10; i++) base[48 + i] = base[96 + i] = String(i);
-var i;
-for (i = 1; i <= 24; i++) base[i + 111] = "F" + i;
-var i;
-for (i = 65; i <= 90; i++) {
-  base[i] = String.fromCharCode(i + 32);
-  shift[i] = String.fromCharCode(i);
+for (i2 = 0; i2 < 10; i2++) base[48 + i2] = base[96 + i2] = String(i2);
+var i2;
+for (i2 = 1; i2 <= 24; i2++) base[i2 + 111] = "F" + i2;
+var i2;
+for (i2 = 65; i2 <= 90; i2++) {
+  base[i2] = String.fromCharCode(i2 + 32);
+  shift[i2] = String.fromCharCode(i2);
 }
-var i;
+var i2;
 for (code in base) if (!shift.hasOwnProperty(code)) shift[code] = base[code];
 var code;
 function keyName(event) {
@@ -8399,8 +11405,8 @@ function attrsEq(a3, b, ignore) {
   return true;
 }
 function setAttrs(dom, attrs) {
-  for (let i2 = dom.attributes.length - 1; i2 >= 0; i2--) {
-    let name2 = dom.attributes[i2].name;
+  for (let i3 = dom.attributes.length - 1; i3 >= 0; i3--) {
+    let name2 = dom.attributes[i3].name;
     if (attrs[name2] == null)
       dom.removeAttribute(name2);
   }
@@ -8438,8 +11444,8 @@ function updateAttrs(dom, prev, attrs) {
 }
 function getAttrs(dom) {
   let attrs = /* @__PURE__ */ Object.create(null);
-  for (let i2 = 0; i2 < dom.attributes.length; i2++) {
-    let attr = dom.attributes[i2];
+  for (let i3 = 0; i3 < dom.attributes.length; i3++) {
+    let attr = dom.attributes[i3];
     attrs[attr.name] = attr.value;
   }
   return attrs;
@@ -8969,8 +11975,8 @@ function focusPreventScroll(dom) {
   } : void 0);
   if (!preventScrollSupported) {
     preventScrollSupported = false;
-    for (let i2 = 0; i2 < stack.length; ) {
-      let elt = stack[i2++], top2 = stack[i2++], left = stack[i2++];
+    for (let i3 = 0; i3 < stack.length; ) {
+      let elt = stack[i3++], top2 = stack[i3++], left = stack[i3++];
       if (elt.scrollTop != top2)
         elt.scrollTop = top2;
       if (elt.scrollLeft != left)
@@ -9088,10 +12094,10 @@ var Direction = /* @__PURE__ */ (function(Direction2) {
 })(Direction || (Direction = {}));
 var LTR = Direction.LTR;
 var RTL = Direction.RTL;
-function dec(str) {
+function dec(str2) {
   let result = [];
-  for (let i2 = 0; i2 < str.length; i2++)
-    result.push(1 << +str[i2]);
+  for (let i3 = 0; i3 < str2.length; i3++)
+    result.push(1 << +str2[i3]);
   return result;
 }
 var LowTypes = /* @__PURE__ */ dec("88888888888888888888888888888888888666888888787833333333337888888000000000000000000000000008888880000000000000000000000000088888888888888888888888888888888888887866668888088888663380888308888800000000000000000000000800000000000000000000000000000008");
@@ -9139,13 +12145,13 @@ var BidiSpan = class {
   */
   static find(order, index2, level, assoc) {
     let maybe = -1;
-    for (let i2 = 0; i2 < order.length; i2++) {
-      let span = order[i2];
+    for (let i3 = 0; i3 < order.length; i3++) {
+      let span = order[i3];
       if (span.from <= index2 && span.to >= index2) {
         if (span.level == level)
-          return i2;
+          return i3;
         if (maybe < 0 || (assoc != 0 ? assoc < 0 ? span.from < index2 : span.to > index2 : order[maybe].level > span.level))
-          maybe = i2;
+          maybe = i3;
       }
     }
     if (maybe < 0)
@@ -9156,8 +12162,8 @@ var BidiSpan = class {
 function isolatesEq(a3, b) {
   if (a3.length != b.length)
     return false;
-  for (let i2 = 0; i2 < a3.length; i2++) {
-    let iA = a3[i2], iB = b[i2];
+  for (let i3 = 0; i3 < a3.length; i3++) {
+    let iA = a3[i3], iB = b[i3];
     if (iA.from != iB.from || iA.to != iB.to || iA.direction != iB.direction || !isolatesEq(iA.inner, iB.inner))
       return false;
   }
@@ -9168,38 +12174,38 @@ function computeCharTypes(line, rFrom, rTo, isolates, outerType) {
   for (let iI = 0; iI <= isolates.length; iI++) {
     let from = iI ? isolates[iI - 1].to : rFrom, to = iI < isolates.length ? isolates[iI].from : rTo;
     let prevType = iI ? 256 : outerType;
-    for (let i2 = from, prev = prevType, prevStrong = prevType; i2 < to; i2++) {
-      let type = charType(line.charCodeAt(i2));
-      if (type == 512)
-        type = prev;
-      else if (type == 8 && prevStrong == 4)
-        type = 16;
-      types[i2] = type == 4 ? 2 : type;
-      if (type & 7)
-        prevStrong = type;
-      prev = type;
+    for (let i3 = from, prev = prevType, prevStrong = prevType; i3 < to; i3++) {
+      let type2 = charType(line.charCodeAt(i3));
+      if (type2 == 512)
+        type2 = prev;
+      else if (type2 == 8 && prevStrong == 4)
+        type2 = 16;
+      types[i3] = type2 == 4 ? 2 : type2;
+      if (type2 & 7)
+        prevStrong = type2;
+      prev = type2;
     }
-    for (let i2 = from, prev = prevType, prevStrong = prevType; i2 < to; i2++) {
-      let type = types[i2];
-      if (type == 128) {
-        if (i2 < to - 1 && prev == types[i2 + 1] && prev & 24)
-          type = types[i2] = prev;
+    for (let i3 = from, prev = prevType, prevStrong = prevType; i3 < to; i3++) {
+      let type2 = types[i3];
+      if (type2 == 128) {
+        if (i3 < to - 1 && prev == types[i3 + 1] && prev & 24)
+          type2 = types[i3] = prev;
         else
-          types[i2] = 256;
-      } else if (type == 64) {
-        let end = i2 + 1;
+          types[i3] = 256;
+      } else if (type2 == 64) {
+        let end = i3 + 1;
         while (end < to && types[end] == 64)
           end++;
-        let replace2 = i2 && prev == 8 || end < rTo && types[end] == 8 ? prevStrong == 1 ? 1 : 8 : 256;
-        for (let j = i2; j < end; j++)
+        let replace2 = i3 && prev == 8 || end < rTo && types[end] == 8 ? prevStrong == 1 ? 1 : 8 : 256;
+        for (let j = i3; j < end; j++)
           types[j] = replace2;
-        i2 = end - 1;
-      } else if (type == 8 && prevStrong == 1) {
-        types[i2] = 1;
+        i3 = end - 1;
+      } else if (type2 == 8 && prevStrong == 1) {
+        types[i3] = 1;
       }
-      prev = type;
-      if (type & 7)
-        prevStrong = type;
+      prev = type2;
+      if (type2 & 7)
+        prevStrong = type2;
     }
   }
 }
@@ -9207,15 +12213,15 @@ function processBracketPairs(line, rFrom, rTo, isolates, outerType) {
   let oppositeType = outerType == 1 ? 2 : 1;
   for (let iI = 0, sI = 0, context = 0; iI <= isolates.length; iI++) {
     let from = iI ? isolates[iI - 1].to : rFrom, to = iI < isolates.length ? isolates[iI].from : rTo;
-    for (let i2 = from, ch, br, type; i2 < to; i2++) {
-      if (br = Brackets[ch = line.charCodeAt(i2)]) {
+    for (let i3 = from, ch, br, type2; i3 < to; i3++) {
+      if (br = Brackets[ch = line.charCodeAt(i3)]) {
         if (br < 0) {
           for (let sJ = sI - 3; sJ >= 0; sJ -= 3) {
             if (BracketStack[sJ + 1] == -br) {
               let flags = BracketStack[sJ + 2];
-              let type2 = flags & 2 ? outerType : !(flags & 4) ? 0 : flags & 1 ? oppositeType : outerType;
-              if (type2)
-                types[i2] = types[BracketStack[sJ]] = type2;
+              let type3 = flags & 2 ? outerType : !(flags & 4) ? 0 : flags & 1 ? oppositeType : outerType;
+              if (type3)
+                types[i3] = types[BracketStack[sJ]] = type3;
               sI = sJ;
               break;
             }
@@ -9223,12 +12229,12 @@ function processBracketPairs(line, rFrom, rTo, isolates, outerType) {
         } else if (BracketStack.length == 189) {
           break;
         } else {
-          BracketStack[sI++] = i2;
+          BracketStack[sI++] = i3;
           BracketStack[sI++] = ch;
           BracketStack[sI++] = context;
         }
-      } else if ((type = types[i2]) == 2 || type == 1) {
-        let embed = type == outerType;
+      } else if ((type2 = types[i3]) == 2 || type2 == 1) {
+        let embed = type2 == outerType;
         context = embed ? 0 : 1;
         for (let sJ = sI - 3; sJ >= 0; sJ -= 3) {
           let cur2 = BracketStack[sJ + 2];
@@ -9249,10 +12255,10 @@ function processBracketPairs(line, rFrom, rTo, isolates, outerType) {
 function processNeutrals(rFrom, rTo, isolates, outerType) {
   for (let iI = 0, prev = outerType; iI <= isolates.length; iI++) {
     let from = iI ? isolates[iI - 1].to : rFrom, to = iI < isolates.length ? isolates[iI].from : rTo;
-    for (let i2 = from; i2 < to; ) {
-      let type = types[i2];
-      if (type == 256) {
-        let end = i2 + 1;
+    for (let i3 = from; i3 < to; ) {
+      let type2 = types[i3];
+      if (type2 == 256) {
+        let end = i3 + 1;
         for (; ; ) {
           if (end == to) {
             if (iI == isolates.length)
@@ -9268,17 +12274,17 @@ function processNeutrals(rFrom, rTo, isolates, outerType) {
         let beforeL = prev == 1;
         let afterL = (end < rTo ? types[end] : outerType) == 1;
         let replace2 = beforeL == afterL ? beforeL ? 1 : 2 : outerType;
-        for (let j = end, jI = iI, fromJ = jI ? isolates[jI - 1].to : rFrom; j > i2; ) {
+        for (let j = end, jI = iI, fromJ = jI ? isolates[jI - 1].to : rFrom; j > i3; ) {
           if (j == fromJ) {
             j = isolates[--jI].from;
             fromJ = jI ? isolates[jI - 1].to : rFrom;
           }
           types[--j] = replace2;
         }
-        i2 = end;
+        i3 = end;
       } else {
-        prev = type;
-        i2++;
+        prev = type2;
+        i3++;
       }
     }
   }
@@ -9436,11 +12442,11 @@ function moveVisually(line, order, dir, start, forward) {
   return EditorSelection.cursor(nextIndex + line.from, span.forward(forward, dir) ? -1 : 1, span.level);
 }
 function autoDirection(text, from, to) {
-  for (let i2 = from; i2 < to; i2++) {
-    let type = charType(text.charCodeAt(i2));
-    if (type == 1)
+  for (let i3 = from; i3 < to; i3++) {
+    let type2 = charType(text.charCodeAt(i3));
+    if (type2 == 1)
       return LTR;
-    if (type == 2 || type == 4)
+    if (type2 == 2 || type2 == 4)
       return RTL;
   }
   return LTR;
@@ -9479,22 +12485,22 @@ var ScrollTarget = class _ScrollTarget {
 };
 var scrollIntoView = /* @__PURE__ */ StateEffect.define({ map: (t2, ch) => t2.map(ch) });
 var setEditContextFormatting = /* @__PURE__ */ StateEffect.define();
-function logException(state, exception, context) {
+function logException(state, exception2, context) {
   let handler = state.facet(exceptionSink);
   if (handler.length)
-    handler[0](exception);
-  else if (window.onerror && window.onerror(String(exception), context, void 0, void 0, exception)) ;
+    handler[0](exception2);
+  else if (window.onerror && window.onerror(String(exception2), context, void 0, void 0, exception2)) ;
   else if (context)
-    console.error(context + ":", exception);
+    console.error(context + ":", exception2);
   else
-    console.error(exception);
+    console.error(exception2);
 }
 var editable = /* @__PURE__ */ Facet.define({ combine: (values) => values.length ? values[0] : true });
 var nextPluginID = 0;
 var viewPlugin = /* @__PURE__ */ Facet.define({
   combine(plugins) {
-    return plugins.filter((p, i2) => {
-      for (let j = 0; j < i2; j++)
+    return plugins.filter((p, i3) => {
+      for (let j = 0; j < i3; j++)
         if (plugins[j].plugin == p.plugin)
           return false;
       return true;
@@ -9605,7 +12611,7 @@ function getIsolatedRanges(view, line) {
   let isolates = view.state.facet(bidiIsolatedRanges);
   if (!isolates.length)
     return isolates;
-  let sets = isolates.map((i2) => i2 instanceof Function ? i2(view) : i2);
+  let sets = isolates.map((i3) => i3 instanceof Function ? i3(view) : i3);
   let result = [];
   RangeSet.spans(sets, line.from, line.to, {
     point() {
@@ -9613,8 +12619,8 @@ function getIsolatedRanges(view, line) {
     span(fromDoc, toDoc, active, open) {
       let from = fromDoc - line.from, to = toDoc - line.from;
       let level = result;
-      for (let i2 = active.length - 1; i2 >= 0; i2--, open--) {
-        let direction = active[i2].spec.bidiIsolate, update;
+      for (let i3 = active.length - 1; i3 >= 0; i3--, open--) {
+        let direction = active[i3].spec.bidiIsolate, update;
         if (direction == null)
           direction = autoDirection(line.text, from, to);
         if (open > 0 && level.length && (update = level[level.length - 1]).to == from && update.direction == direction) {
@@ -9659,19 +12665,19 @@ var ChangedRange = class _ChangedRange {
   join(other) {
     return new _ChangedRange(Math.min(this.fromA, other.fromA), Math.max(this.toA, other.toA), Math.min(this.fromB, other.fromB), Math.max(this.toB, other.toB));
   }
-  addToSet(set2) {
-    let i2 = set2.length, me = this;
-    for (; i2 > 0; i2--) {
-      let range = set2[i2 - 1];
+  addToSet(set3) {
+    let i3 = set3.length, me = this;
+    for (; i3 > 0; i3--) {
+      let range = set3[i3 - 1];
       if (range.fromA > me.toA)
         continue;
       if (range.toA < me.fromA)
         break;
       me = me.join(range);
-      set2.splice(i2 - 1, 1);
+      set3.splice(i3 - 1, 1);
     }
-    set2.splice(i2, 0, me);
-    return set2;
+    set3.splice(i3, 0, me);
+    return set3;
   }
   // Extend a set to cover all the content in `ranges`, which is a
   // flat array with each pair of numbers representing fromB/toB
@@ -9694,8 +12700,8 @@ var ChangedRange = class _ChangedRange {
           let end = ranges[rI + 1];
           rI += 2;
           toB = Math.max(toB, end);
-          for (let i2 = dI; i2 < diff.length && diff[i2].fromB <= toB; i2++)
-            off = diff[i2].toA - diff[i2].toB;
+          for (let i3 = dI; i3 < diff.length && diff[i3].fromB <= toB; i3++)
+            off = diff[i3].toA - diff[i3].toB;
           toA = Math.max(toA, end + off);
         } else if (dI < diff.length && diff[dI].fromB <= toB) {
           let next = diff[dI++];
@@ -9968,20 +12974,20 @@ var DocTile = class extends CompositeTile {
     }
   }
   blockTiles(f) {
-    for (let stack = [], cur2 = this, i2 = 0, pos = 0; ; ) {
-      if (i2 == cur2.children.length) {
+    for (let stack = [], cur2 = this, i3 = 0, pos = 0; ; ) {
+      if (i3 == cur2.children.length) {
         if (!stack.length)
           return;
         cur2 = cur2.parent;
         if (cur2.breakAfter)
           pos++;
-        i2 = stack.pop();
+        i3 = stack.pop();
       } else {
-        let next = cur2.children[i2++];
+        let next = cur2.children[i3++];
         if (next instanceof BlockWrapperTile) {
-          stack.push(i2);
+          stack.push(i3);
           cur2 = next;
-          i2 = 0;
+          i3 = 0;
         } else {
           let end = pos + next.length;
           let result = f(next, pos);
@@ -10066,8 +13072,8 @@ var LineTile = class _LineTile extends CompositeTile {
   resolveInline(pos, side, forCoords) {
     let before = null, beforeOff = -1, after = null, afterOff = -1;
     function scan(tile, pos2) {
-      for (let i2 = 0, off = 0; i2 < tile.children.length && off <= pos2; i2++) {
-        let child = tile.children[i2], end = off + child.length;
+      for (let i3 = 0, off = 0; i3 < tile.children.length && off <= pos2; i3++) {
+        let child = tile.children[i3], end = off + child.length;
         if (end >= pos2) {
           if (child.isComposite()) {
             scan(child, pos2 - off);
@@ -10226,9 +13232,9 @@ var WidgetTile = class _WidgetTile extends Tile {
       if (!rects.length)
         return null;
       let fromBack = this.flags & 16 ? true : this.flags & 32 ? false : pos > 0;
-      for (let i2 = fromBack ? rects.length - 1 : 0; ; i2 += fromBack ? -1 : 1) {
-        rect = rects[i2];
-        if (pos > 0 ? i2 == 0 : i2 == rects.length - 1 || rect.top < rect.bottom)
+      for (let i3 = fromBack ? rects.length - 1 : 0; ; i3 += fromBack ? -1 : 1) {
+        rect = rects[i3];
+        if (pos > 0 ? i3 == 0 : i3 == rects.length - 1 || rect.top < rect.bottom)
           break;
       }
       return flattenRect(rect, !fromBack);
@@ -10391,8 +13397,8 @@ var TileBuilder = class {
       );
     }
     let head = line;
-    for (let i2 = context.marks.length - 1; i2 >= 0; i2--) {
-      let mark = context.marks[i2];
+    for (let i3 = context.marks.length - 1; i3 >= 0; i3--) {
+      let mark = context.marks[i3];
       let last = head.lastChild;
       if (last instanceof MarkTile && last.mark.eq(mark.mark)) {
         if (last.dom != mark.dom)
@@ -10484,8 +13490,8 @@ var TileBuilder = class {
   ensureMarks(marks2, openStart) {
     var _a2;
     let parent = this.curLine;
-    for (let i2 = marks2.length - 1; i2 >= 0; i2--) {
-      let mark = marks2[i2], last;
+    for (let i3 = marks2.length - 1; i3 >= 0; i3--) {
+      let mark = marks2[i3], last;
       if (openStart > 0 && (last = parent.lastChild) && last instanceof MarkTile && last.mark.eq(mark)) {
         parent = last;
         openStart--;
@@ -10523,16 +13529,16 @@ var TileBuilder = class {
       this.blockWrappers.goto(this.pos);
       this.wrappers.length = 0;
     }
-    for (let i2 = this.wrappers.length - 1; i2 >= 0; i2--)
-      if (this.wrappers[i2].to < this.pos)
-        this.wrappers.splice(i2, 1);
+    for (let i3 = this.wrappers.length - 1; i3 >= 0; i3--)
+      if (this.wrappers[i3].to < this.pos)
+        this.wrappers.splice(i3, 1);
     for (let cur2 = this.blockWrappers; cur2.value && cur2.from <= this.pos; cur2.next())
       if (cur2.to >= this.pos) {
         let rank = cur2.rank * 102 + cur2.value.rank;
-        let wrap = new OpenWrapper(cur2.from, cur2.to, cur2.value, rank), i2 = this.wrappers.length;
-        while (i2 > 0 && (this.wrappers[i2 - 1].rank - wrap.rank || this.wrappers[i2 - 1].to - wrap.to) < 0)
-          i2--;
-        this.wrappers.splice(i2, 0, wrap);
+        let wrap = new OpenWrapper(cur2.from, cur2.to, cur2.value, rank), i3 = this.wrappers.length;
+        while (i3 > 0 && (this.wrappers[i3 - 1].rank - wrap.rank || this.wrappers[i3 - 1].to - wrap.to) < 0)
+          i3--;
+        this.wrappers.splice(i3, 0, wrap);
       }
     this.wrapperPos = this.pos;
   }
@@ -10608,8 +13614,8 @@ var TextStream = class {
   }
 };
 var buckets = [WidgetTile, LineTile, TextTile, MarkTile, WidgetBufferTile, BlockWrapperTile, DocTile];
-for (let i2 = 0; i2 < buckets.length; i2++)
-  buckets[i2].bucket = i2;
+for (let i3 = 0; i3 < buckets.length; i3++)
+  buckets[i3].bucket = i3;
 var TileCache = class {
   constructor(view) {
     this.view = view;
@@ -10619,25 +13625,25 @@ var TileCache = class {
   }
   // Put a tile in the cache.
   add(tile) {
-    let i2 = tile.constructor.bucket, bucket = this.buckets[i2];
+    let i3 = tile.constructor.bucket, bucket = this.buckets[i3];
     if (bucket.length < 6)
       bucket.push(tile);
     else
       bucket[
-        this.index[i2] = (this.index[i2] + 1) % 6
+        this.index[i3] = (this.index[i3] + 1) % 6
         /* C.Bucket */
       ] = tile;
   }
-  find(cls, test, type = 2) {
-    let i2 = cls.bucket;
-    let bucket = this.buckets[i2], off = this.index[i2];
+  find(cls, test, type2 = 2) {
+    let i3 = cls.bucket;
+    let bucket = this.buckets[i3], off = this.index[i3];
     for (let j = 0; j < bucket.length; j++) {
       let index2 = (j + off) % bucket.length, tile = bucket[index2];
       if ((!test || test(tile)) && !this.reused.has(tile)) {
         bucket.splice(index2, 1);
         if (index2 < off)
-          this.index[i2]--;
-        this.reused.set(tile, type);
+          this.index[i3]--;
+        this.reused.set(tile, type2);
         return tile;
       }
     }
@@ -10646,17 +13652,17 @@ var TileCache = class {
   findWidget(widget, length, flags) {
     let widgets = this.buckets[0];
     if (widgets.length)
-      for (let i2 = 0, pass = 0; ; i2++) {
-        if (i2 == widgets.length) {
+      for (let i3 = 0, pass = 0; ; i3++) {
+        if (i3 == widgets.length) {
           if (pass)
             return null;
           pass = 1;
-          i2 = 0;
+          i3 = 0;
         }
-        let tile = widgets[i2];
+        let tile = widgets[i3];
         if (!this.reused.has(tile) && (pass == 0 ? tile.widget.compare(widget) : tile.widget.constructor == widget.constructor && widget.updateDOM(tile.dom, this.view, tile.widget))) {
-          widgets.splice(i2, 1);
-          if (i2 < this.index[0])
+          widgets.splice(i3, 1);
+          if (i3 < this.index[0])
             this.index[0]--;
           if (tile.widget == widget && tile.length == length && (tile.flags & (496 | 1)) == flags) {
             this.reused.set(
@@ -10684,15 +13690,15 @@ var TileCache = class {
     );
     return tile;
   }
-  maybeReuse(tile, type = 2) {
+  maybeReuse(tile, type2 = 2) {
     if (this.reused.has(tile))
       return void 0;
-    this.reused.set(tile, type);
+    this.reused.set(tile, type2);
     return tile.dom;
   }
   clear() {
-    for (let i2 = 0; i2 < this.buckets.length; i2++)
-      this.buckets[i2].length = this.index[i2] = 0;
+    for (let i3 = 0; i3 < this.buckets.length; i3++)
+      this.buckets[i3].length = this.index[i3] = 0;
   }
 };
 var TileUpdate = class {
@@ -10726,12 +13732,12 @@ var TileUpdate = class {
   }
   run(changes, composition) {
     let compositionContext = composition && this.getCompositionContext(composition.text);
-    for (let posA = 0, posB = 0, i2 = 0; ; ) {
-      let next = i2 < changes.length ? changes[i2++] : null;
+    for (let posA = 0, posB = 0, i3 = 0; ; ) {
+      let next = i3 < changes.length ? changes[i3++] : null;
       let skipA = next ? next.fromA : this.old.root.length;
       if (skipA > posA) {
         let len = skipA - posA;
-        this.preserve(len, !i2, !next);
+        this.preserve(len, !i3, !next);
         posA = skipA;
         posB += len;
       }
@@ -10950,8 +13956,8 @@ function addLineDeco(value, deco) {
 }
 function getMarks(ptr) {
   let found = [];
-  for (let i2 = ptr.parents.length; i2 > 1; i2--) {
-    let tile = i2 == ptr.parents.length ? ptr.tile : ptr.parents[i2].tile;
+  for (let i3 = ptr.parents.length; i3 > 1; i3--) {
+    let tile = i3 == ptr.parents.length ? ptr.tile : ptr.parents[i3].tile;
     if (tile instanceof MarkTile)
       found.push(tile.mark);
   }
@@ -11241,8 +14247,8 @@ var DocView = class {
         after = after.nextSibling;
       if (!after)
         return start + tile.length;
-      for (let i2 = 0, pos = start; ; i2++) {
-        let child = tile.children[i2];
+      for (let i3 = 0, pos = start; ; i3++) {
+        let child = tile.children[i3];
         if (child.dom == after)
           return pos;
         pos += child.length + child.breakAfter;
@@ -11328,9 +14334,9 @@ var DocView = class {
         if (end == offset2)
           return null;
         let rects = textRange(tile2.dom, offset2, end).getClientRects();
-        for (let i2 = 0; i2 < rects.length; i2++) {
-          let rect = rects[i2];
-          if (i2 == rects.length - 1 || rect.top < rect.bottom && rect.left < rect.right)
+        for (let i3 = 0; i3 < rects.length; i3++) {
+          let rect = rects[i3];
+          if (i3 == rects.length - 1 || rect.top < rect.bottom && rect.left < rect.right)
             return rect;
         }
       }
@@ -11345,12 +14351,12 @@ var DocView = class {
     let widest = -1, ltr = this.view.textDirection == Direction.LTR;
     let spaceAbove = 0;
     let scan = (tile, pos, measureBounds) => {
-      for (let i2 = 0; i2 < tile.children.length; i2++) {
+      for (let i3 = 0; i3 < tile.children.length; i3++) {
         if (pos > to)
           break;
-        let child = tile.children[i2], end = pos + child.length;
+        let child = tile.children[i3], end = pos + child.length;
         let childRect = child.dom.getBoundingClientRect(), { height } = childRect;
-        if (measureBounds && !i2)
+        if (measureBounds && !i3)
           spaceAbove += childRect.top - measureBounds.top;
         if (child instanceof BlockWrapperTile) {
           if (end > from)
@@ -11375,7 +14381,7 @@ var DocView = class {
             }
           }
         }
-        if (measureBounds && i2 == tile.children.length - 1)
+        if (measureBounds && i3 == tile.children.length - 1)
           spaceAbove += measureBounds.bottom - childRect.bottom;
         pos = end + child.breakAfter;
       }
@@ -11427,8 +14433,8 @@ var DocView = class {
   }
   computeBlockGapDeco() {
     let deco = [], vs = this.view.viewState;
-    for (let pos = 0, i2 = 0; ; i2++) {
-      let next = i2 == vs.viewports.length ? null : vs.viewports[i2];
+    for (let pos = 0, i3 = 0; ; i3++) {
+      let next = i3 == vs.viewports.length ? null : vs.viewports[i3];
       let end = next ? next.from - 1 : this.view.state.doc.length;
       if (end > pos) {
         let height = (vs.lineBlockAt(end).bottom - vs.lineBlockAt(pos).top) / this.view.scaleY;
@@ -11446,19 +14452,19 @@ var DocView = class {
     return Decoration.set(deco);
   }
   updateDeco() {
-    let i2 = 1;
+    let i3 = 1;
     let allDeco = this.view.state.facet(decorations).map((d) => {
-      let dynamic = this.dynamicDecorationMap[i2++] = typeof d == "function";
+      let dynamic = this.dynamicDecorationMap[i3++] = typeof d == "function";
       return dynamic ? d(this.view) : d;
     });
-    let dynamicOuter = false, outerDeco = this.view.state.facet(outerDecorations).map((d, i3) => {
+    let dynamicOuter = false, outerDeco = this.view.state.facet(outerDecorations).map((d, i4) => {
       let dynamic = typeof d == "function";
       if (dynamic)
         dynamicOuter = true;
       return dynamic ? d(this.view) : d;
     });
     if (outerDeco.length) {
-      this.dynamicDecorationMap[i2++] = dynamicOuter;
+      this.dynamicDecorationMap[i3++] = dynamicOuter;
       allDeco.push(RangeSet.join(outerDeco));
     }
     this.decorations = [
@@ -11467,8 +14473,8 @@ var DocView = class {
       this.computeBlockGapDeco(),
       this.view.viewState.lineGapDeco
     ];
-    while (i2 < this.decorations.length)
-      this.dynamicDecorationMap[i2++] = false;
+    while (i3 < this.decorations.length)
+      this.dynamicDecorationMap[i3++] = false;
     this.blockWrappers = this.view.state.facet(blockWrappers).map((v) => typeof v == "function" ? v(this.view) : v);
   }
   scrollIntoView(target) {
@@ -11792,8 +14798,8 @@ function moveVertically(view, start, forward, distance) {
 function skipAtomicRanges(atoms, pos, bias) {
   for (; ; ) {
     let moved = 0;
-    for (let set2 of atoms) {
-      set2.between(pos - 1, pos + 1, (from, to, value) => {
+    for (let set3 of atoms) {
+      set3.between(pos - 1, pos + 1, (from, to, value) => {
         if (pos > from && pos < to) {
           let side = moved || bias || (pos - from < to - pos ? -1 : 1);
           pos = side < 0 ? from : to;
@@ -11807,8 +14813,8 @@ function skipAtomicRanges(atoms, pos, bias) {
 }
 function skipAtomsForSelection(atoms, sel) {
   let ranges = null;
-  for (let i2 = 0; i2 < sel.ranges.length; i2++) {
-    let range = sel.ranges[i2], updated = null;
+  for (let i3 = 0; i3 < sel.ranges.length; i3++) {
+    let range = sel.ranges[i3], updated = null;
     if (range.empty) {
       let pos = skipAtomicRanges(atoms, range.from, 0);
       if (pos != range.from)
@@ -11826,7 +14832,7 @@ function skipAtomsForSelection(atoms, sel) {
     if (updated) {
       if (!ranges)
         ranges = sel.ranges.slice();
-      ranges[i2] = updated;
+      ranges[i3] = updated;
     }
   }
   return ranges ? EditorSelection.create(ranges, sel.mainIndex) : sel;
@@ -11923,7 +14929,7 @@ var InlineCoordsScan = class {
       let dist2 = hi - lo, mid = lo + hi >> 1;
       adjust: if (seen.has(mid)) {
         let scan = lo + Math.floor(Math.random() * dist2);
-        for (let i2 = 0; i2 < dist2; i2++) {
+        for (let i3 = 0; i3 < dist2; i3++) {
           if (!seen.has(scan)) {
             mid = scan;
             break adjust;
@@ -11937,8 +14943,8 @@ var InlineCoordsScan = class {
       seen.add(mid);
       let rects = getRects(mid);
       if (rects)
-        for (let i2 = 0; i2 < rects.length; i2++) {
-          let rect = rects[i2], side = 0;
+        for (let i3 = 0; i3 < rects.length; i3++) {
+          let rect = rects[i3], side = 0;
           if (rect.width == 0 && rects.length > 1)
             continue;
           if (rect.bottom < this.y) {
@@ -11993,11 +14999,11 @@ var InlineCoordsScan = class {
   }
   scanText(tile, offset) {
     let positions = [];
-    for (let i2 = 0; i2 < tile.length; i2 = findClusterBreak2(tile.text, i2))
-      positions.push(offset + i2);
+    for (let i3 = 0; i3 < tile.length; i3 = findClusterBreak2(tile.text, i3))
+      positions.push(offset + i3);
     positions.push(offset + tile.length);
-    let scan = this.scan(positions, (i2) => {
-      let off = positions[i2] - offset, end = positions[i2 + 1] - offset;
+    let scan = this.scan(positions, (i3) => {
+      let off = positions[i3] - offset, end = positions[i3 + 1] - offset;
       return textRange(tile.dom, off, end).getClientRects();
     });
     return scan.after ? new PosAssoc(positions[scan.i + 1], -1) : new PosAssoc(positions[scan.i], 1);
@@ -12013,10 +15019,10 @@ var InlineCoordsScan = class {
         return this.scanTile(child2, offset);
     }
     let positions = [offset];
-    for (let i2 = 0, pos2 = offset; i2 < tile.children.length; i2++)
-      positions.push(pos2 += tile.children[i2].length);
-    let scan = this.scan(positions, (i2) => {
-      let child2 = tile.children[i2];
+    for (let i3 = 0, pos2 = offset; i3 < tile.children.length; i3++)
+      positions.push(pos2 += tile.children[i3].length);
+    let scan = this.scan(positions, (i3) => {
+      let child2 = tile.children[i3];
       if (child2.flags & 48)
         return null;
       return (child2.dom.nodeType == 1 ? child2.dom : textRange(child2.dom, 0, child2.length)).getClientRects();
@@ -12096,11 +15102,11 @@ var DOMReader = class {
     let fromView = tile && tile.overrideDOMText;
     if (fromView != null) {
       this.findPointInside(node, fromView.length);
-      for (let i2 = fromView.iter(); !i2.next().done; ) {
-        if (i2.lineBreak)
+      for (let i3 = fromView.iter(); !i3.next().done; ) {
+        if (i3.lineBreak)
           this.lineBreak();
         else
-          this.append(i2.value);
+          this.append(i3.value);
       }
     } else if (node.nodeType == 3) {
       this.readTextNode(node);
@@ -12202,16 +15208,16 @@ var DOMChange = class {
 function domBoundsAround(tile, from, to, offset) {
   if (tile.isComposite()) {
     let fromI = -1, fromStart = -1, toI = -1, toEnd = -1;
-    for (let i2 = 0, pos = offset, prevEnd = offset; i2 < tile.children.length; i2++) {
-      let child = tile.children[i2], end = pos + child.length;
+    for (let i3 = 0, pos = offset, prevEnd = offset; i3 < tile.children.length; i3++) {
+      let child = tile.children[i3], end = pos + child.length;
       if (pos < from && end > to)
         return domBoundsAround(child, from, to, pos);
       if (end >= from && fromI == -1) {
-        fromI = i2;
+        fromI = i3;
         fromStart = pos;
       }
       if (pos > to && child.dom.parentNode == tile.dom) {
-        toI = i2;
+        toI = i3;
         toEnd = prevEnd;
         break;
       }
@@ -12476,8 +15482,8 @@ var InputState = class {
     else
       this.runHandlers(event.type, event);
   }
-  runHandlers(type, event) {
-    let handlers2 = this.handlers[type];
+  runHandlers(type2, event) {
+    let handlers2 = this.handlers[type2];
     if (handlers2) {
       for (let observer of handlers2.observers)
         observer(this.view, event);
@@ -12493,20 +15499,20 @@ var InputState = class {
   }
   ensureHandlers(plugins) {
     let handlers2 = computeHandlers(plugins), prev = this.handlers, dom = this.view.contentDOM;
-    for (let type in handlers2)
-      if (type != "scroll") {
-        let passive = !handlers2[type].handlers.length;
-        let exists = prev[type];
+    for (let type2 in handlers2)
+      if (type2 != "scroll") {
+        let passive = !handlers2[type2].handlers.length;
+        let exists = prev[type2];
         if (exists && passive != !exists.handlers.length) {
-          dom.removeEventListener(type, this.handleEvent);
+          dom.removeEventListener(type2, this.handleEvent);
           exists = null;
         }
         if (!exists)
-          dom.addEventListener(type, this.handleEvent, { passive });
+          dom.addEventListener(type2, this.handleEvent, { passive });
       }
-    for (let type in prev)
-      if (type != "scroll" && !handlers2[type])
-        dom.removeEventListener(type, this.handleEvent);
+    for (let type2 in prev)
+      if (type2 != "scroll" && !handlers2[type2])
+        dom.removeEventListener(type2, this.handleEvent);
     this.handlers = handlers2;
   }
   keydown(event) {
@@ -12587,28 +15593,28 @@ function bindHandler(plugin2, handler) {
 }
 function computeHandlers(plugins) {
   let result = /* @__PURE__ */ Object.create(null);
-  function record(type) {
-    return result[type] || (result[type] = { observers: [], handlers: [] });
+  function record(type2) {
+    return result[type2] || (result[type2] = { observers: [], handlers: [] });
   }
   for (let plugin2 of plugins) {
     let spec = plugin2.spec, handlers2 = spec && spec.plugin.domEventHandlers, observers2 = spec && spec.plugin.domEventObservers;
     if (handlers2)
-      for (let type in handlers2) {
-        let f = handlers2[type];
+      for (let type2 in handlers2) {
+        let f = handlers2[type2];
         if (f)
-          record(type).handlers.push(bindHandler(plugin2.value, f));
+          record(type2).handlers.push(bindHandler(plugin2.value, f));
       }
     if (observers2)
-      for (let type in observers2) {
-        let f = observers2[type];
+      for (let type2 in observers2) {
+        let f = observers2[type2];
         if (f)
-          record(type).observers.push(bindHandler(plugin2.value, f));
+          record(type2).observers.push(bindHandler(plugin2.value, f));
       }
   }
-  for (let type in handlers)
-    record(type).handlers.push(handlers[type]);
-  for (let type in observers)
-    record(type).observers.push(observers[type]);
+  for (let type2 in handlers)
+    record(type2).handlers.push(handlers[type2]);
+  for (let type2 in observers)
+    record(type2).observers.push(observers[type2]);
   return result;
 }
 var PendingKeys = [
@@ -12742,8 +15748,8 @@ function isInPrimarySelection(view, event) {
   if (!sel || sel.rangeCount == 0)
     return true;
   let rects = sel.getRangeAt(0).getClientRects();
-  for (let i2 = 0; i2 < rects.length; i2++) {
-    let rect = rects[i2];
+  for (let i3 = 0; i3 < rects.length; i3++) {
+    let rect = rects[i3];
     if (rect.left <= event.clientX && rect.right >= event.clientX && rect.top <= event.clientY && rect.bottom >= event.clientY)
       return true;
   }
@@ -12782,7 +15788,7 @@ function textFilter(state, facet, text) {
 }
 function doPaste(view, input) {
   input = textFilter(view.state, clipboardInputFilter, input);
-  let { state } = view, changes, i2 = 1, text = state.toText(input);
+  let { state } = view, changes, i3 = 1, text = state.toText(input);
   let byLine = text.lines == state.selection.ranges.length;
   let linewise = lastLinewiseCopy != null && state.selection.ranges.every((r) => r.empty) && lastLinewiseCopy == text.toString();
   if (linewise) {
@@ -12792,7 +15798,7 @@ function doPaste(view, input) {
       if (line.from == lastLine)
         return { range };
       lastLine = line.from;
-      let insert2 = state.toText((byLine ? text.line(i2++).text : input) + state.lineBreak);
+      let insert2 = state.toText((byLine ? text.line(i3++).text : input) + state.lineBreak);
       return {
         changes: { from: line.from, insert: insert2 },
         range: EditorSelection.cursor(range.from + insert2.length)
@@ -12800,7 +15806,7 @@ function doPaste(view, input) {
     });
   } else if (byLine) {
     changes = state.changeByRange((range) => {
-      let line = text.line(i2++);
+      let line = text.line(i3++);
       return {
         changes: { from: range.from, to: range.to, insert: line.text },
         range: EditorSelection.cursor(range.from + line.length)
@@ -12878,10 +15884,10 @@ handlers.mousedown = (view, event) => {
   }
   return false;
 };
-function rangeForClick(view, pos, bias, type) {
-  if (type == 1) {
+function rangeForClick(view, pos, bias, type2) {
+  if (type2 == 1) {
     return EditorSelection.cursor(pos, bias);
-  } else if (type == 2) {
+  } else if (type2 == 2) {
     return groupAt(view.state, pos, bias);
   } else {
     let visual = view.docView.lineAt(pos, bias), line = view.state.doc.lineAt(visual ? visual.posAtEnd : pos);
@@ -12904,7 +15910,7 @@ function getClickType(event) {
   return lastMouseDownCount = !last || lastTime > Date.now() - 400 && Math.abs(last.clientX - event.clientX) < 2 && Math.abs(last.clientY - event.clientY) < 2 ? (lastMouseDownCount + 1) % 3 : 1;
 }
 function basicMouseSelection(view, event) {
-  let start = view.posAndSideAtCoords({ x: event.clientX, y: event.clientY }, false), type = getClickType(event);
+  let start = view.posAndSideAtCoords({ x: event.clientX, y: event.clientY }, false), type2 = getClickType(event);
   let startSel = view.state.selection;
   return {
     update(update) {
@@ -12913,17 +15919,17 @@ function basicMouseSelection(view, event) {
         startSel = startSel.map(update.changes);
       }
     },
-    get(event2, extend, multiple) {
+    get(event2, extend3, multiple) {
       let cur2 = view.posAndSideAtCoords({ x: event2.clientX, y: event2.clientY }, false), removed;
-      let range = rangeForClick(view, cur2.pos, cur2.assoc, type);
-      if (start.pos != cur2.pos && !extend) {
-        let startRange = rangeForClick(view, start.pos, start.assoc, type);
+      let range = rangeForClick(view, cur2.pos, cur2.assoc, type2);
+      if (start.pos != cur2.pos && !extend3) {
+        let startRange = rangeForClick(view, start.pos, start.assoc, type2);
         let from = Math.min(startRange.from, range.from), to = Math.max(startRange.to, range.to);
         range = from < range.from ? EditorSelection.range(from, to, range.assoc) : EditorSelection.range(to, from, range.assoc);
       }
-      if (extend)
+      if (extend3)
         return startSel.replaceRange(startSel.main.extend(range.from, range.to, range.assoc));
-      else if (multiple && type == 1 && startSel.ranges.length > 1 && (removed = removeRangeAround(startSel, cur2.pos)))
+      else if (multiple && type2 == 1 && startSel.ranges.length > 1 && (removed = removeRangeAround(startSel, cur2.pos)))
         return removed;
       else if (multiple)
         return startSel.addRange(range);
@@ -12933,10 +15939,10 @@ function basicMouseSelection(view, event) {
   };
 }
 function removeRangeAround(sel, pos) {
-  for (let i2 = 0; i2 < sel.ranges.length; i2++) {
-    let { from, to } = sel.ranges[i2];
+  for (let i3 = 0; i3 < sel.ranges.length; i3++) {
+    let { from, to } = sel.ranges[i3];
     if (from <= pos && to >= pos)
-      return EditorSelection.create(sel.ranges.slice(0, i2).concat(sel.ranges.slice(i2 + 1)), sel.mainIndex == i2 ? 0 : sel.mainIndex - (sel.mainIndex > i2 ? 1 : 0));
+      return EditorSelection.create(sel.ranges.slice(0, i3).concat(sel.ranges.slice(i3 + 1)), sel.mainIndex == i3 ? 0 : sel.mainIndex - (sel.mainIndex > i3 ? 1 : 0));
   }
   return null;
 }
@@ -12993,15 +15999,15 @@ handlers.drop = (view, event) => {
       if (++read == files.length)
         dropText(view, event, text.filter((s) => s != null).join(view.state.lineBreak), false);
     };
-    for (let i2 = 0; i2 < files.length; i2++) {
+    for (let i3 = 0; i3 < files.length; i3++) {
       let reader = new FileReader();
       reader.onerror = finishFile;
       reader.onload = () => {
         if (!/[\x00-\x08\x0e-\x1f]{2}/.test(reader.result))
-          text[i2] = reader.result;
+          text[i3] = reader.result;
         finishFile();
       };
-      reader.readAsText(files[i2]);
+      reader.readAsText(files[i3]);
     }
     return true;
   } else {
@@ -13234,10 +16240,10 @@ var HeightOracle = class {
   }
   mustRefreshForHeights(lineHeights) {
     let newHeight = false;
-    for (let i2 = 0; i2 < lineHeights.length; i2++) {
-      let h = lineHeights[i2];
+    for (let i3 = 0; i3 < lineHeights.length; i3++) {
+      let h = lineHeights[i3];
       if (h < 0) {
-        i2++;
+        i3++;
       } else if (!this.heightSamples[Math.floor(h * 10)]) {
         newHeight = true;
         this.heightSamples[Math.floor(h * 10)] = true;
@@ -13255,10 +16261,10 @@ var HeightOracle = class {
     this.lineLength = lineLength;
     if (changed) {
       this.heightSamples = {};
-      for (let i2 = 0; i2 < knownHeights.length; i2++) {
-        let h = knownHeights[i2];
+      for (let i3 = 0; i3 < knownHeights.length; i3++) {
+        let h = knownHeights[i3];
         if (h < 0)
-          i2++;
+          i3++;
         else
           this.heightSamples[Math.floor(h * 10)] = true;
       }
@@ -13369,16 +16375,16 @@ var HeightMap = class _HeightMap {
   }
   applyChanges(decorations2, oldDoc, oracle, changes) {
     let me = this, doc2 = oracle.doc;
-    for (let i2 = changes.length - 1; i2 >= 0; i2--) {
-      let { fromA, toA, fromB, toB } = changes[i2];
+    for (let i3 = changes.length - 1; i3 >= 0; i3--) {
+      let { fromA, toA, fromB, toB } = changes[i3];
       let start = me.lineAt(fromA, QueryType.ByPosNoHeight, oracle.setDoc(oldDoc), 0, 0);
       let end = start.to >= toA ? start : me.lineAt(toA, QueryType.ByPosNoHeight, oracle, 0, 0);
       toB += end.to - toA;
       toA = end.to;
-      while (i2 > 0 && start.from <= changes[i2 - 1].toA) {
-        fromA = changes[i2 - 1].fromA;
-        fromB = changes[i2 - 1].fromB;
-        i2--;
+      while (i3 > 0 && start.from <= changes[i3 - 1].toA) {
+        fromA = changes[i3 - 1].fromA;
+        fromB = changes[i3 - 1].fromB;
+        i3--;
         if (fromA < start.from)
           start = me.lineAt(fromA, QueryType.ByPosNoHeight, oracle, 0, 0);
       }
@@ -13399,15 +16405,15 @@ var HeightMap = class _HeightMap {
   static of(nodes) {
     if (nodes.length == 1)
       return nodes[0];
-    let i2 = 0, j = nodes.length, before = 0, after = 0;
+    let i3 = 0, j = nodes.length, before = 0, after = 0;
     for (; ; ) {
-      if (i2 == j) {
+      if (i3 == j) {
         if (before > after * 2) {
-          let split = nodes[i2 - 1];
+          let split = nodes[i3 - 1];
           if (split.break)
-            nodes.splice(--i2, 1, split.left, null, split.right);
+            nodes.splice(--i3, 1, split.left, null, split.right);
           else
-            nodes.splice(--i2, 1, split.left, split.right);
+            nodes.splice(--i3, 1, split.left, split.right);
           j += 1 + split.break;
           before -= split.size;
         } else if (after > before * 2) {
@@ -13422,7 +16428,7 @@ var HeightMap = class _HeightMap {
           break;
         }
       } else if (before < after) {
-        let next = nodes[i2++];
+        let next = nodes[i3++];
         if (next)
           before += next.size;
       } else {
@@ -13432,14 +16438,14 @@ var HeightMap = class _HeightMap {
       }
     }
     let brk = 0;
-    if (nodes[i2 - 1] == null) {
+    if (nodes[i3 - 1] == null) {
       brk = 1;
-      i2--;
-    } else if (nodes[i2] == null) {
+      i3--;
+    } else if (nodes[i3] == null) {
       brk = 1;
       j++;
     }
-    return new HeightMapBranch(_HeightMap.of(nodes.slice(0, i2)), brk, _HeightMap.of(nodes.slice(j)));
+    return new HeightMapBranch(_HeightMap.of(nodes.slice(0, i3)), brk, _HeightMap.of(nodes.slice(j)));
   }
 };
 function replace(old, val) {
@@ -13561,10 +16567,10 @@ var HeightMapGap = class _HeightMapGap extends HeightMap {
       return new BlockInfo(from, length, top2 + perLine * line, perLine, 0);
     }
   }
-  lineAt(value, type, oracle, top2, offset) {
-    if (type == QueryType.ByHeight)
+  lineAt(value, type2, oracle, top2, offset) {
+    if (type2 == QueryType.ByHeight)
       return this.blockAt(value, oracle, top2, offset);
-    if (type == QueryType.ByPosNoHeight) {
+    if (type2 == QueryType.ByPosNoHeight) {
       let { from, to } = oracle.doc.lineAt(value);
       return new BlockInfo(from, to - from, 0, 0, 0);
     }
@@ -13668,13 +16674,13 @@ var HeightMapBranch = class extends HeightMap {
     let mid = top2 + this.left.height;
     return height < mid ? this.left.blockAt(height, oracle, top2, offset) : this.right.blockAt(height, oracle, mid, offset + this.left.length + this.break);
   }
-  lineAt(value, type, oracle, top2, offset) {
+  lineAt(value, type2, oracle, top2, offset) {
     let rightTop = top2 + this.left.height, rightOffset = offset + this.left.length + this.break;
-    let left = type == QueryType.ByHeight ? value < rightTop : value < rightOffset;
-    let base2 = left ? this.left.lineAt(value, type, oracle, top2, offset) : this.right.lineAt(value, type, oracle, rightTop, rightOffset);
+    let left = type2 == QueryType.ByHeight ? value < rightTop : value < rightOffset;
+    let base2 = left ? this.left.lineAt(value, type2, oracle, top2, offset) : this.right.lineAt(value, type2, oracle, rightTop, rightOffset);
     if (this.break || (left ? base2.to < rightOffset : base2.from > rightOffset))
       return base2;
-    let subQuery = type == QueryType.ByPosNoHeight ? QueryType.ByPosNoHeight : QueryType.ByPos;
+    let subQuery = type2 == QueryType.ByPosNoHeight ? QueryType.ByPosNoHeight : QueryType.ByPos;
     if (left)
       return base2.join(this.right.lineAt(rightOffset, subQuery, oracle, rightTop, rightOffset));
     else
@@ -13967,8 +16973,8 @@ var LineGap = class {
   static same(a3, b) {
     if (a3.length != b.length)
       return false;
-    for (let i2 = 0; i2 < a3.length; i2++) {
-      let gA = a3[i2], gB = b[i2];
+    for (let i3 = 0; i3 < a3.length; i3++) {
+      let gA = a3[i3], gB = b[i3];
       if (gA.from != gB.from || gA.to != gB.to || gA.size != gB.size)
         return false;
     }
@@ -14033,7 +17039,7 @@ var ViewState = class {
     this.heightOracle = new HeightOracle(guessWrapping);
     this.stateDeco = staticDeco(state);
     this.heightMap = HeightMap.empty().applyChanges(this.stateDeco, Text.empty, this.heightOracle.setDoc(state.doc), [new ChangedRange(0, 0, 0, state.doc.length)]);
-    for (let i2 = 0; i2 < 2; i2++) {
+    for (let i3 = 0; i3 < 2; i3++) {
       this.viewport = this.getViewport(0, null);
       if (!this.updateForViewport())
         break;
@@ -14046,8 +17052,8 @@ var ViewState = class {
   }
   updateForViewport() {
     let viewports = [this.viewport], { main } = this.state.selection;
-    for (let i2 = 0; i2 <= 1; i2++) {
-      let pos = i2 ? main.head : main.anchor;
+    for (let i3 = 0; i3 <= 1; i3++) {
+      let pos = i3 ? main.head : main.anchor;
       if (!viewports.some(({ from, to }) => pos >= from && pos <= to)) {
         let { from, to } = this.lineBlockAt(pos);
         viewports.push(new Viewport(from, to));
@@ -14214,21 +17220,21 @@ var ViewState = class {
   }
   getViewport(bias, scrollTarget) {
     let marginTop = 0.5 - Math.max(-0.5, Math.min(0.5, bias / 1e3 / 2));
-    let map = this.heightMap, oracle = this.heightOracle;
+    let map2 = this.heightMap, oracle = this.heightOracle;
     let { visibleTop, visibleBottom } = this;
-    let viewport2 = new Viewport(map.lineAt(visibleTop - marginTop * 1e3, QueryType.ByHeight, oracle, 0, 0).from, map.lineAt(visibleBottom + (1 - marginTop) * 1e3, QueryType.ByHeight, oracle, 0, 0).to);
+    let viewport2 = new Viewport(map2.lineAt(visibleTop - marginTop * 1e3, QueryType.ByHeight, oracle, 0, 0).from, map2.lineAt(visibleBottom + (1 - marginTop) * 1e3, QueryType.ByHeight, oracle, 0, 0).to);
     if (scrollTarget) {
       let { head } = scrollTarget.range;
       if (head < viewport2.from || head > viewport2.to) {
         let viewHeight = Math.min(this.editorHeight, this.pixelViewport.bottom - this.pixelViewport.top);
-        let block = map.lineAt(head, QueryType.ByPos, oracle, 0, 0), topPos;
+        let block = map2.lineAt(head, QueryType.ByPos, oracle, 0, 0), topPos;
         if (scrollTarget.y == "center")
           topPos = (block.top + block.bottom) / 2 - viewHeight / 2;
         else if (scrollTarget.y == "start" || scrollTarget.y == "nearest" && head < viewport2.from)
           topPos = block.top;
         else
           topPos = block.bottom - viewHeight;
-        viewport2 = new Viewport(map.lineAt(topPos - 1e3 / 2, QueryType.ByHeight, oracle, 0, 0).from, map.lineAt(topPos + viewHeight + 1e3 / 2, QueryType.ByHeight, oracle, 0, 0).to);
+        viewport2 = new Viewport(map2.lineAt(topPos - 1e3 / 2, QueryType.ByHeight, oracle, 0, 0).from, map2.lineAt(topPos + viewHeight + 1e3 / 2, QueryType.ByHeight, oracle, 0, 0).to);
       }
     }
     return viewport2;
@@ -14391,8 +17397,8 @@ var ViewState = class {
     if (ranges.length != this.visibleRanges.length) {
       changed = 8 | 4;
     } else {
-      for (let i2 = 0; i2 < ranges.length && !(changed & 8); i2++) {
-        let old = this.visibleRanges[i2], nw = ranges[i2];
+      for (let i3 = 0; i3 < ranges.length && !(changed & 8); i3++) {
+        let old = this.visibleRanges[i3], nw = ranges[i3];
         if (old.from != nw.from || old.to != nw.to) {
           changed |= 4;
           if (!(changes && changes.mapPos(old.from, -1) == nw.from && changes.mapPos(old.to, 1) == nw.to))
@@ -14458,8 +17464,8 @@ function findPosition({ total, ranges }, ratio) {
   if (ratio >= 1)
     return ranges[ranges.length - 1].to;
   let dist2 = Math.floor(total * ratio);
-  for (let i2 = 0; ; i2++) {
-    let { from, to } = ranges[i2], size = to - from;
+  for (let i3 = 0; ; i3++) {
+    let { from, to } = ranges[i3], size = to - from;
     if (dist2 <= size)
       return from + dist2;
     dist2 -= size;
@@ -14518,8 +17524,8 @@ var BigScaler = class _BigScaler {
     }
   }
   toDOM(n) {
-    for (let i2 = 0, base2 = 0, domBase = 0; ; i2++) {
-      let vp = i2 < this.viewports.length ? this.viewports[i2] : null;
+    for (let i3 = 0, base2 = 0, domBase = 0; ; i3++) {
+      let vp = i3 < this.viewports.length ? this.viewports[i3] : null;
       if (!vp || n < vp.top)
         return domBase + (n - base2) * this.scale;
       if (n <= vp.bottom)
@@ -14529,8 +17535,8 @@ var BigScaler = class _BigScaler {
     }
   }
   fromDOM(n) {
-    for (let i2 = 0, base2 = 0, domBase = 0; ; i2++) {
-      let vp = i2 < this.viewports.length ? this.viewports[i2] : null;
+    for (let i3 = 0, base2 = 0, domBase = 0; ; i3++) {
+      let vp = i3 < this.viewports.length ? this.viewports[i3] : null;
       if (!vp || n < vp.domTop)
         return base2 + (n - domBase) / this.scale;
       if (n <= vp.domBottom)
@@ -14542,7 +17548,7 @@ var BigScaler = class _BigScaler {
   eq(other) {
     if (!(other instanceof _BigScaler))
       return false;
-    return this.scale == other.scale && this.viewports.length == other.viewports.length && this.viewports.every((vp, i2) => vp.from == other.viewports[i2].from && vp.to == other.viewports[i2].to);
+    return this.scale == other.scale && this.viewports.length == other.viewports.length && this.viewports.every((vp, i3) => vp.from == other.viewports[i3].from && vp.to == other.viewports[i3].to);
   }
 };
 function scaleBlock(block, scaler) {
@@ -14974,7 +17980,7 @@ var DOMObserver = class {
     }, 500);
   }
   updateGaps(gaps) {
-    if (this.gapIntersection && (gaps.length != this.gaps.length || this.gaps.some((g, i2) => g != gaps[i2]))) {
+    if (this.gapIntersection && (gaps.length != this.gaps.length || this.gaps.some((g, i3) => g != gaps[i3]))) {
       this.gapIntersection.disconnect();
       for (let gap of gaps)
         this.gapIntersection.observe(gap);
@@ -15028,13 +18034,13 @@ var DOMObserver = class {
   }
   listenForScroll() {
     this.parentCheck = -1;
-    let i2 = 0, changed = null;
+    let i3 = 0, changed = null;
     for (let dom = this.dom; dom; ) {
       if (dom.nodeType == 1) {
-        if (!changed && i2 < this.scrollTargets.length && this.scrollTargets[i2] == dom)
-          i2++;
+        if (!changed && i3 < this.scrollTargets.length && this.scrollTargets[i3] == dom)
+          i3++;
         else if (!changed)
-          changed = this.scrollTargets.slice(0, i2);
+          changed = this.scrollTargets.slice(0, i3);
         if (changed)
           changed.push(dom);
         dom = dom.assignedSlot || dom.parentNode;
@@ -15044,8 +18050,8 @@ var DOMObserver = class {
         break;
       }
     }
-    if (i2 < this.scrollTargets.length && !changed)
-      changed = this.scrollTargets.slice(0, i2);
+    if (i3 < this.scrollTargets.length && !changed)
+      changed = this.scrollTargets.slice(0, i3);
     if (changed) {
       for (let dom of this.scrollTargets)
         dom.removeEventListener("scroll", this.onScroll);
@@ -15357,8 +18363,8 @@ var EditContextManager = class {
     };
     this.handlers.characterboundsupdate = (e) => {
       let rects = [], prev = null;
-      for (let i2 = this.toEditorPos(e.rangeStart), end = this.toEditorPos(e.rangeEnd); i2 < end; i2++) {
-        let rect = view.coordsForChar(i2);
+      for (let i3 = this.toEditorPos(e.rangeStart), end = this.toEditorPos(e.rangeEnd); i3 < end; i3++) {
+        let rect = view.coordsForChar(i3);
         prev = rect && new DOMRect(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top) || prev || new DOMRect();
         rects.push(prev);
       }
@@ -15780,8 +18786,8 @@ var EditorView = class _EditorView {
       for (let p of this.plugins)
         p.mustUpdate = update;
     }
-    for (let i2 = 0; i2 < this.plugins.length; i2++)
-      this.plugins[i2].update(this);
+    for (let i3 = 0; i3 < this.plugins.length; i3++)
+      this.plugins[i3].update(this);
     if (prevSpecs != specs)
       this.inputState.ensureHandlers(this.plugins);
   }
@@ -15820,7 +18826,7 @@ var EditorView = class _EditorView {
       scrollAnchorHeight = -1;
     this.viewState.scrollAnchorHeight = -1;
     try {
-      for (let i2 = 0; ; i2++) {
+      for (let i3 = 0; ; i3++) {
         if (scrollAnchorHeight < 0) {
           if (isScrolledToBottom(scroll || this.win)) {
             scrollAnchorPos = -1;
@@ -15835,7 +18841,7 @@ var EditorView = class _EditorView {
         let changed = this.viewState.measure();
         if (!changed && !this.measureRequests.length && this.viewState.scrollTarget == null)
           break;
-        if (i2 > 5) {
+        if (i3 > 5) {
           console.warn(this.measureRequests.length ? "Measure loop restarted more than 5 times" : "Viewport failed to stabilize");
           break;
         }
@@ -15865,12 +18871,12 @@ var EditorView = class _EditorView {
           if (redrawn)
             this.docViewUpdate();
         }
-        for (let i3 = 0; i3 < measuring.length; i3++)
-          if (measured[i3] != BadMeasure) {
+        for (let i4 = 0; i4 < measuring.length; i4++)
+          if (measured[i4] != BadMeasure) {
             try {
-              let m3 = measuring[i3];
+              let m3 = measuring[i4];
               if (m3.write)
-                m3.write(measured[i3], this);
+                m3.write(measured[i4], this);
             } catch (e) {
               logException(this.state, e);
             }
@@ -15981,9 +18987,9 @@ var EditorView = class _EditorView {
       if (this.measureRequests.indexOf(request) > -1)
         return;
       if (request.key != null)
-        for (let i2 = 0; i2 < this.measureRequests.length; i2++) {
-          if (this.measureRequests[i2].key === request.key) {
-            this.measureRequests[i2] = request;
+        for (let i3 = 0; i3 < this.measureRequests.length; i3++) {
+          if (this.measureRequests[i3].key === request.key) {
+            this.measureRequests[i3] = request;
             return;
           }
         }
@@ -16448,11 +19454,11 @@ EditorView.bidiIsolatedRanges = bidiIsolatedRanges;
 EditorView.cursorScrollMargin = /* @__PURE__ */ Facet.define({
   combine: (inputs) => {
     let x3 = 5, y3 = 5;
-    for (let i2 of inputs) {
-      if (typeof i2 == "number")
-        x3 = y3 = i2;
+    for (let i3 of inputs) {
+      if (typeof i3 == "number")
+        x3 = y3 = i3;
       else
-        ({ x: x3, y: y3 } = i2);
+        ({ x: x3, y: y3 } = i3);
     }
     return { x: x3, y: y3 };
   }
@@ -16479,8 +19485,8 @@ var CachedOrder = class _CachedOrder {
     if (changes.empty && !cache.some((c3) => c3.fresh))
       return cache;
     let result = [], lastDir = cache.length ? cache[cache.length - 1].dir : Direction.LTR;
-    for (let i2 = Math.max(0, cache.length - 10); i2 < cache.length; i2++) {
-      let entry = cache[i2];
+    for (let i3 = Math.max(0, cache.length - 10); i3 < cache.length; i3++) {
+      let entry = cache[i3];
       if (entry.dir == lastDir && !changes.touchesRange(entry.from, entry.to))
         result.push(new _CachedOrder(changes.mapPos(entry.from, 1), changes.mapPos(entry.to, -1), entry.dir, entry.isolates, false, entry.order));
     }
@@ -16488,8 +19494,8 @@ var CachedOrder = class _CachedOrder {
   }
 };
 function attrsFromFacet(view, facet, base2) {
-  for (let sources = view.state.facet(facet), i2 = sources.length - 1; i2 >= 0; i2--) {
-    let source = sources[i2], value = typeof source == "function" ? source(view) : source;
+  for (let sources = view.state.facet(facet), i3 = sources.length - 1; i3 >= 0; i3--) {
+    let source = sources[i3], value = typeof source == "function" ? source(view) : source;
     if (value)
       combineAttrs(value, base2);
   }
@@ -16502,8 +19508,8 @@ function normalizeKeyName(name2, platform) {
   if (result == "Space")
     result = " ";
   let alt, ctrl, shift2, meta2;
-  for (let i2 = 0; i2 < parts.length - 1; ++i2) {
-    const mod = parts[i2];
+  for (let i3 = 0; i3 < parts.length - 1; ++i3) {
+    const mod = parts[i3];
     if (/^(cmd|meta|m)$/i.test(mod))
       meta2 = true;
     else if (/^a(lt)?$/i.test(mod))
@@ -16550,10 +19556,10 @@ var keymap = /* @__PURE__ */ Facet.define({ enables: handleKeyEvents });
 var Keymaps = /* @__PURE__ */ new WeakMap();
 function getKeymap(state) {
   let bindings = state.facet(keymap);
-  let map = Keymaps.get(bindings);
-  if (!map)
-    Keymaps.set(bindings, map = buildKeymap(bindings.reduce((a3, b) => a3.concat(b), [])));
-  return map;
+  let map2 = Keymaps.get(bindings);
+  if (!map2)
+    Keymaps.set(bindings, map2 = buildKeymap(bindings.reduce((a3, b) => a3.concat(b), [])));
+  return map2;
 }
 var storedPrefix = null;
 var PrefixTimeout = 4e3;
@@ -16571,8 +19577,8 @@ function buildKeymap(bindings, platform = currentPlatform) {
     var _a2, _b;
     let scopeObj = bound[scope] || (bound[scope] = /* @__PURE__ */ Object.create(null));
     let parts = key.split(/ (?!$)/).map((k) => normalizeKeyName(k, platform));
-    for (let i2 = 1; i2 < parts.length; i2++) {
-      let prefix = parts.slice(0, i2).join(" ");
+    for (let i3 = 1; i3 < parts.length; i3++) {
+      let prefix = parts.slice(0, i3).join(" ");
       checkPrefix(prefix, true);
       if (!scopeObj[prefix])
         scopeObj[prefix] = {
@@ -16625,10 +19631,10 @@ function buildKeymap(bindings, platform = currentPlatform) {
   return bound;
 }
 var currentKeyEvent = null;
-function runHandlers(map, event, view, scope) {
+function runHandlers(map2, event, view, scope) {
   currentKeyEvent = event;
   let name2 = keyName(event);
-  let charCode = codePointAt2(name2, 0), isChar = codePointSize2(charCode) == name2.length && name2 != " ";
+  let charCode = codePointAt3(name2, 0), isChar = codePointSize2(charCode) == name2.length && name2 != " ";
   let prefix = "", handled = false, prevented = false, stopPropagation = false;
   if (storedPrefix && storedPrefix.view == view && storedPrefix.scope == scope) {
     prefix = storedPrefix.prefix + " ";
@@ -16657,7 +19663,7 @@ function runHandlers(map, event, view, scope) {
     }
     return false;
   };
-  let scopeObj = map[scope], baseName, shiftName;
+  let scopeObj = map2[scope], baseName, shiftName;
   if (scopeObj) {
     if (runFor(scopeObj[prefix + modifiers(name2, event, !isChar)])) {
       handled = true;
@@ -16785,8 +19791,8 @@ function rectanglesForRange(view, className, range) {
   }
   function pieces({ top: top2, bottom, horizontal }) {
     let pieces2 = [];
-    for (let i2 = 0; i2 < horizontal.length; i2 += 2)
-      pieces2.push(piece(horizontal[i2], top2, horizontal[i2 + 1], bottom));
+    for (let i3 = 0; i3 < horizontal.length; i3 += 2)
+      pieces2.push(piece(horizontal[i3], top2, horizontal[i3 + 1], bottom));
     return pieces2;
   }
   function drawForLine(from2, to2, line) {
@@ -16883,7 +19889,7 @@ var LayerView = class {
     }
   }
   draw(markers) {
-    if (markers.length != this.drawn.length || markers.some((p, i2) => !sameMarker(p, this.drawn[i2]))) {
+    if (markers.length != this.drawn.length || markers.some((p, i3) => !sameMarker(p, this.drawn[i3]))) {
       let old = this.dom.firstChild, oldI = 0;
       for (let marker of markers) {
         if (marker.update && old && marker.constructor && this.drawn[oldI].constructor && marker.update(old, this.drawn[oldI])) {
@@ -17032,23 +20038,23 @@ var TooltipViewManager = class {
       return false;
     }
     let tooltipViews = [], newAbove = above ? [] : null;
-    for (let i2 = 0; i2 < tooltips.length; i2++) {
-      let tip = tooltips[i2], known = -1;
+    for (let i3 = 0; i3 < tooltips.length; i3++) {
+      let tip = tooltips[i3], known = -1;
       if (!tip)
         continue;
-      for (let i3 = 0; i3 < this.tooltips.length; i3++) {
-        let other = this.tooltips[i3];
+      for (let i4 = 0; i4 < this.tooltips.length; i4++) {
+        let other = this.tooltips[i4];
         if (other && other.create == tip.create)
-          known = i3;
+          known = i4;
       }
       if (known < 0) {
-        tooltipViews[i2] = this.createTooltipView(tip, i2 ? tooltipViews[i2 - 1] : null);
+        tooltipViews[i3] = this.createTooltipView(tip, i3 ? tooltipViews[i3 - 1] : null);
         if (newAbove)
-          newAbove[i2] = !!tip.above;
+          newAbove[i3] = !!tip.above;
       } else {
-        let tooltipView = tooltipViews[i2] = this.tooltipViews[known];
+        let tooltipView = tooltipViews[i3] = this.tooltipViews[known];
         if (newAbove)
-          newAbove[i2] = above[known];
+          newAbove[i3] = above[known];
         if (tooltipView.update)
           tooltipView.update(update);
       }
@@ -17059,7 +20065,7 @@ var TooltipViewManager = class {
         (_a2 = t2.destroy) === null || _a2 === void 0 ? void 0 : _a2.call(t2);
       }
     if (above) {
-      newAbove.forEach((val, i2) => above[i2] = val);
+      newAbove.forEach((val, i3) => above[i3] = val);
       above.length = newAbove.length;
     }
     this.input = input;
@@ -17227,8 +20233,8 @@ var tooltipPlugin = /* @__PURE__ */ ViewPlugin.fromClass(class {
         bottom: visible.bottom - margins.bottom
       },
       parent: this.parent ? this.container.getBoundingClientRect() : this.view.dom.getBoundingClientRect(),
-      pos: this.manager.tooltips.map((t2, i2) => {
-        let tv = this.manager.tooltipViews[i2];
+      pos: this.manager.tooltips.map((t2, i3) => {
+        let tv = this.manager.tooltipViews[i3];
         return tv.getCoords ? tv.getCoords(t2.pos) : this.view.coordsAtPos(t2.pos);
       }),
       size: this.manager.tooltipViews.map(({ dom }) => dom.getBoundingClientRect()),
@@ -17248,9 +20254,9 @@ var tooltipPlugin = /* @__PURE__ */ ViewPlugin.fromClass(class {
     }
     let { visible, space, scaleX, scaleY } = measured;
     let others = [];
-    for (let i2 = 0; i2 < this.manager.tooltips.length; i2++) {
-      let tooltip = this.manager.tooltips[i2], tView = this.manager.tooltipViews[i2], { dom } = tView;
-      let pos = measured.pos[i2], size = measured.size[i2];
+    for (let i3 = 0; i3 < this.manager.tooltips.length; i3++) {
+      let tooltip = this.manager.tooltips[i3], tView = this.manager.tooltipViews[i3], { dom } = tView;
+      let pos = measured.pos[i3], size = measured.size[i3];
       if (!pos || tooltip.clip !== false && (pos.bottom <= Math.max(visible.top, space.top) || pos.top >= Math.min(visible.bottom, space.bottom) || pos.right < Math.max(visible.left, space.left) - 0.1 || pos.left > Math.min(visible.right, space.right) + 0.1)) {
         dom.style.top = Outside;
         continue;
@@ -17260,9 +20266,9 @@ var tooltipPlugin = /* @__PURE__ */ ViewPlugin.fromClass(class {
       let width = size.right - size.left, height = (_a2 = knownHeight.get(tView)) !== null && _a2 !== void 0 ? _a2 : size.bottom - size.top;
       let offset = tView.offset || noOffset, ltr = this.view.textDirection == Direction.LTR;
       let left = size.width > space.right - space.left ? ltr ? space.left : space.right - size.width : ltr ? Math.max(space.left, Math.min(pos.left - (arrow ? 14 : 0) + offset.x, space.right - width)) : Math.min(Math.max(space.left, pos.left - width + (arrow ? 14 : 0) - offset.x), space.right - width);
-      let above = this.above[i2];
+      let above = this.above[i3];
       if (!tooltip.strictSide && (above ? pos.top - height - arrowHeight - offset.y < space.top : pos.bottom + height + arrowHeight + offset.y > space.bottom) && above == space.bottom - pos.bottom > pos.top - space.top)
-        above = this.above[i2] = !above;
+        above = this.above[i3] = !above;
       let spaceVert = (above ? pos.top - space.top : space.bottom - pos.bottom) - arrowHeight;
       if (spaceVert < height && tView.resize !== false) {
         if (spaceVert < this.view.defaultLineHeight) {
@@ -17458,15 +20464,15 @@ var NodeProp = class {
       throw new RangeError("Can't add per-node props to node types");
     if (typeof match != "function")
       match = NodeType.match(match);
-    return (type) => {
-      let result = match(type);
+    return (type2) => {
+      let result = match(type2);
       return result === void 0 ? null : [this, result];
     };
   }
 };
-NodeProp.closedBy = new NodeProp({ deserialize: (str) => str.split(" ") });
-NodeProp.openedBy = new NodeProp({ deserialize: (str) => str.split(" ") });
-NodeProp.group = new NodeProp({ deserialize: (str) => str.split(" ") });
+NodeProp.closedBy = new NodeProp({ deserialize: (str2) => str2.split(" ") });
+NodeProp.openedBy = new NodeProp({ deserialize: (str2) => str2.split(" ") });
+NodeProp.group = new NodeProp({ deserialize: (str2) => str2.split(" ") });
 NodeProp.isolate = new NodeProp({ deserialize: (value) => {
   if (value && value != "rtl" && value != "ltr" && value != "auto")
     throw new RangeError("Invalid value for isolate: " + value);
@@ -17506,18 +20512,18 @@ var NodeType = class _NodeType {
   static define(spec) {
     let props = spec.props && spec.props.length ? /* @__PURE__ */ Object.create(null) : noProps;
     let flags = (spec.top ? 1 : 0) | (spec.skipped ? 2 : 0) | (spec.error ? 4 : 0) | (spec.name == null ? 8 : 0);
-    let type = new _NodeType(spec.name || "", props, spec.id, flags);
+    let type2 = new _NodeType(spec.name || "", props, spec.id, flags);
     if (spec.props)
       for (let src of spec.props) {
         if (!Array.isArray(src))
-          src = src(type);
+          src = src(type2);
         if (src) {
           if (src[0].perNode)
             throw new RangeError("Can't store a per-node prop on a node type");
           props[src[0].id] = src[1];
         }
       }
-    return type;
+    return type2;
   }
   /**
   Retrieves a node prop for this type. Will return `undefined` if
@@ -17572,14 +20578,14 @@ var NodeType = class _NodeType {
   names, separated by spaces, in a single property name to map
   multiple node names to a single value.
   */
-  static match(map) {
+  static match(map2) {
     let direct = /* @__PURE__ */ Object.create(null);
-    for (let prop in map)
+    for (let prop in map2)
       for (let name2 of prop.split(" "))
-        direct[name2] = map[prop];
+        direct[name2] = map2[prop];
     return (node) => {
-      for (let groups = node.prop(NodeProp.group), i2 = -1; i2 < (groups ? groups.length : 0); i2++) {
-        let found = direct[i2 < 0 ? node.name : groups[i2]];
+      for (let groups = node.prop(NodeProp.group), i3 = -1; i3 < (groups ? groups.length : 0); i3++) {
+        let found = direct[i3 < 0 ? node.name : groups[i3]];
         if (found)
           return found;
       }
@@ -17607,8 +20613,8 @@ var Tree = class _Tree {
   /**
   Construct a new tree. See also [`Tree.build`](#common.Tree^build).
   */
-  constructor(type, children, positions, length, props) {
-    this.type = type;
+  constructor(type2, children, positions, length, props) {
+    this.type = type2;
     this.children = children;
     this.positions = positions;
     this.length = length;
@@ -17628,11 +20634,11 @@ var Tree = class _Tree {
       return mounted.tree.toString();
     let children = "";
     for (let ch of this.children) {
-      let str = ch.toString();
-      if (str) {
+      let str2 = ch.toString();
+      if (str2) {
         if (children)
           children += ",";
-        children += str;
+        children += str2;
       }
     }
     return !this.type.name ? children : (/\W/.test(this.type.name) && !this.type.isError ? JSON.stringify(this.type.name) : this.type.name) + (children.length ? "(" + children + ")" : "");
@@ -17797,10 +20803,10 @@ var TreeBuffer = class _TreeBuffer {
   /**
   Create a tree buffer.
   */
-  constructor(buffer, length, set2) {
+  constructor(buffer, length, set3) {
     this.buffer = buffer;
     this.length = length;
-    this.set = set2;
+    this.set = set3;
   }
   /**
   @internal
@@ -17824,8 +20830,8 @@ var TreeBuffer = class _TreeBuffer {
   */
   childString(index2) {
     let id = this.buffer[index2], endIndex = this.buffer[index2 + 3];
-    let type = this.set.types[id], result = type.name;
-    if (/\W/.test(result) && !type.isError)
+    let type2 = this.set.types[id], result = type2.name;
+    if (/\W/.test(result) && !type2.isError)
       result = JSON.stringify(result);
     index2 += 4;
     if (endIndex == index2)
@@ -17842,9 +20848,9 @@ var TreeBuffer = class _TreeBuffer {
   */
   findChild(startIndex, endIndex, dir, pos, side) {
     let { buffer } = this, pick = -1;
-    for (let i2 = startIndex; i2 != endIndex; i2 = buffer[i2 + 3]) {
-      if (checkSide(side, pos, buffer[i2 + 1], buffer[i2 + 2])) {
-        pick = i2;
+    for (let i3 = startIndex; i3 != endIndex; i3 = buffer[i3 + 3]) {
+      if (checkSide(side, pos, buffer[i3 + 1], buffer[i3 + 2])) {
+        pick = i3;
         if (dir > 0)
           break;
       }
@@ -17857,11 +20863,11 @@ var TreeBuffer = class _TreeBuffer {
   slice(startI, endI, from) {
     let b = this.buffer;
     let copy = new Uint16Array(endI - startI), len = 0;
-    for (let i2 = startI, j = 0; i2 < endI; ) {
-      copy[j++] = b[i2++];
-      copy[j++] = b[i2++] - from;
-      let to = copy[j++] = b[i2++] - from;
-      copy[j++] = b[i2++] - startI;
+    for (let i3 = startI, j = 0; i3 < endI; ) {
+      copy[j++] = b[i3++];
+      copy[j++] = b[i3++] - from;
+      let to = copy[j++] = b[i3++] - from;
+      copy[j++] = b[i3++] - startI;
       len = Math.max(len, to);
     }
     return new _TreeBuffer(copy, len, this.set);
@@ -17908,12 +20914,12 @@ var BaseNode = class {
   cursor(mode = 0) {
     return new TreeCursor(this, mode);
   }
-  getChild(type, before = null, after = null) {
-    let r = getChildren(this, type, before, after);
+  getChild(type2, before = null, after = null) {
+    let r = getChildren(this, type2, before, after);
     return r.length ? r[0] : null;
   }
-  getChildren(type, before = null, after = null) {
-    return getChildren(this, type, before, after);
+  getChildren(type2, before = null, after = null) {
+    return getChildren(this, type2, before, after);
   }
   resolve(pos, side = 0) {
     return resolveNode(this, pos, side, false);
@@ -17963,10 +20969,10 @@ var TreeNode = class _TreeNode extends BaseNode {
   get to() {
     return this.from + this._tree.length;
   }
-  nextChild(i2, dir, pos, side, mode = 0) {
+  nextChild(i3, dir, pos, side, mode = 0) {
     for (let parent = this; ; ) {
-      for (let { children, positions } = parent._tree, e = dir > 0 ? children.length : -1; i2 != e; i2 += dir) {
-        let next = children[i2], start = positions[i2] + parent.from, mounted;
+      for (let { children, positions } = parent._tree, e = dir > 0 ? children.length : -1; i3 != e; i3 += dir) {
+        let next = children[i3], start = positions[i3] + parent.from, mounted;
         if (!(mode & IterMode.EnterBracketed && next instanceof Tree && (mounted = MountedTree.get(next)) && !mounted.overlay && mounted.bracketed && pos >= start && pos <= start + next.length) && !checkSide(side, pos, start, start + next.length))
           continue;
         if (next instanceof TreeBuffer) {
@@ -17974,21 +20980,21 @@ var TreeNode = class _TreeNode extends BaseNode {
             continue;
           let index2 = next.findChild(0, next.buffer.length, dir, pos - start, side);
           if (index2 > -1)
-            return new BufferNode(new BufferContext(parent, next, i2, start), null, index2);
+            return new BufferNode(new BufferContext(parent, next, i3, start), null, index2);
         } else if (mode & IterMode.IncludeAnonymous || (!next.type.isAnonymous || hasChild(next))) {
           let mounted2;
           if (!(mode & IterMode.IgnoreMounts) && (mounted2 = MountedTree.get(next)) && !mounted2.overlay)
-            return new _TreeNode(mounted2.tree, start, i2, parent);
-          let inner = new _TreeNode(next, start, i2, parent);
+            return new _TreeNode(mounted2.tree, start, i3, parent);
+          let inner = new _TreeNode(next, start, i3, parent);
           return mode & IterMode.IncludeAnonymous || !inner.type.isAnonymous ? inner : inner.nextChild(dir < 0 ? next.children.length - 1 : 0, dir, pos, side, mode);
         }
       }
       if (mode & IterMode.IncludeAnonymous || !parent.type.isAnonymous)
         return null;
       if (parent.index >= 0)
-        i2 = parent.index + dir;
+        i3 = parent.index + dir;
       else
-        i2 = dir < 0 ? -1 : parent._parent._tree.children.length;
+        i3 = dir < 0 ? -1 : parent._parent._tree.children.length;
       parent = parent._parent;
       if (!parent)
         return null;
@@ -18084,7 +21090,7 @@ var TreeNode = class _TreeNode extends BaseNode {
     return this._tree.toString();
   }
 };
-function getChildren(node, type, before, after) {
+function getChildren(node, type2, before, after) {
   let cur2 = node.cursor(), result = [];
   if (!cur2.firstChild())
     return result;
@@ -18097,20 +21103,20 @@ function getChildren(node, type, before, after) {
   for (; ; ) {
     if (after != null && cur2.type.is(after))
       return result;
-    if (cur2.type.is(type))
+    if (cur2.type.is(type2))
       result.push(cur2.node);
     if (!cur2.nextSibling())
       return after == null ? result : [];
   }
 }
-function matchNodeContext(node, context, i2 = context.length - 1) {
-  for (let p = node; i2 >= 0; p = p.parent) {
+function matchNodeContext(node, context, i3 = context.length - 1) {
+  for (let p = node; i3 >= 0; p = p.parent) {
     if (!p)
       return false;
     if (!p.type.isAnonymous) {
-      if (context[i2] && context[i2] != p.name)
+      if (context[i3] && context[i3] != p.name)
         return false;
-      i2--;
+      i3--;
     }
   }
   return true;
@@ -18245,11 +21251,11 @@ function iterStack(heads) {
   if (!heads.length)
     return null;
   let pick = 0, picked = heads[0];
-  for (let i2 = 1; i2 < heads.length; i2++) {
-    let node = heads[i2];
+  for (let i3 = 1; i3 < heads.length; i3++) {
+    let node = heads[i3];
     if (node.from > picked.from || node.to < picked.to) {
       picked = node;
-      pick = i2;
+      pick = i3;
     }
   }
   let next = picked instanceof TreeNode && picked.index < 0 ? null : picked.parent;
@@ -18322,10 +21328,10 @@ var TreeCursor = class {
     this.to = node.to;
     return true;
   }
-  yieldBuf(index2, type) {
+  yieldBuf(index2, type2) {
     this.index = index2;
     let { start, buffer } = this.buffer;
-    this.type = type || buffer.set.types[buffer.buffer[index2]];
+    this.type = type2 || buffer.set.types[buffer.buffer[index2]];
     this.from = start + buffer.buffer[index2 + 1];
     this.to = start + buffer.buffer[index2 + 2];
     return true;
@@ -18475,8 +21481,8 @@ var TreeCursor = class {
         if (this.index < buffer.buffer.buffer.length)
           return false;
       } else {
-        for (let i2 = 0; i2 < this.index; i2++)
-          if (buffer.buffer.buffer[i2 + 3] < this.index)
+        for (let i3 = 0; i3 < this.index; i3++)
+          if (buffer.buffer.buffer[i3 + 3] < this.index)
             return false;
       }
       ({ index: index2, parent } = buffer);
@@ -18485,8 +21491,8 @@ var TreeCursor = class {
     }
     for (; parent; { index: index2, _parent: parent } = parent) {
       if (index2 > -1)
-        for (let i2 = index2 + dir, e = dir < 0 ? -1 : parent._tree.children.length; i2 != e; i2 += dir) {
-          let child = parent._tree.children[i2];
+        for (let i3 = index2 + dir, e = dir < 0 ? -1 : parent._tree.children.length; i3 != e; i3 += dir) {
+          let child = parent._tree.children[i3];
           if (this.mode & IterMode.IncludeAnonymous || child instanceof TreeBuffer || !child.type.isAnonymous || hasChild(child))
             return false;
         }
@@ -18561,8 +21567,8 @@ var TreeCursor = class {
         index2 = this.stack[--d];
       }
     }
-    for (let i2 = depth; i2 < this.stack.length; i2++)
-      result = new BufferNode(this.buffer, result, this.stack[i2]);
+    for (let i3 = depth; i3 < this.stack.length; i3++)
+      result = new BufferNode(this.buffer, result, this.stack[i3]);
     return this.bufferNode = new BufferNode(this.buffer, result, this.index);
   }
   /**
@@ -18613,14 +21619,14 @@ var TreeCursor = class {
     if (!this.buffer)
       return matchNodeContext(this.node.parent, context);
     let { buffer } = this.buffer, { types: types2 } = buffer.set;
-    for (let i2 = context.length - 1, d = this.stack.length - 1; i2 >= 0; d--) {
+    for (let i3 = context.length - 1, d = this.stack.length - 1; i3 >= 0; d--) {
       if (d < 0)
-        return matchNodeContext(this._tree, context, i2);
-      let type = types2[buffer.buffer[this.stack[d]]];
-      if (!type.isAnonymous) {
-        if (context[i2] && context[i2] != type.name)
+        return matchNodeContext(this._tree, context, i3);
+      let type2 = types2[buffer.buffer[this.stack[d]]];
+      if (!type2.isAnonymous) {
+        if (context[i3] && context[i3] != type2.name)
           return false;
-        i2--;
+        i3--;
       }
     }
     return true;
@@ -18655,7 +21661,7 @@ function buildTree2(data) {
         throw new RangeError(`Unrecognized record size: ${size}`);
       }
     }
-    let type = types2[id], node, buffer2;
+    let type2 = types2[id], node, buffer2;
     let startPos = start - parentStart;
     if (end - start <= maxBufferLength && (buffer2 = findBufferSize(cursor.pos - minPos, inRepeat))) {
       let data2 = new Uint16Array(buffer2.size - buffer2.skip);
@@ -18690,10 +21696,10 @@ function buildTree2(data) {
       localChildren.reverse();
       localPositions.reverse();
       if (localInRepeat > -1 && lastGroup > 0) {
-        let make = makeBalanced(type, contextAtStart);
-        node = balanceRange(type, localChildren, localPositions, 0, localChildren.length, 0, end - start, make, make);
+        let make = makeBalanced(type2, contextAtStart);
+        node = balanceRange(type2, localChildren, localPositions, 0, localChildren.length, 0, end - start, make, make);
       } else {
-        node = makeTree(type, localChildren, localPositions, end - start, lookAheadAtStart - end, contextAtStart);
+        node = makeTree(type2, localChildren, localPositions, end - start, lookAheadAtStart - end, contextAtStart);
       }
     }
     children2.push(node);
@@ -18719,38 +21725,38 @@ function buildTree2(data) {
     if (nodeCount) {
       let buffer2 = new Uint16Array(nodeCount * 4);
       let start = nodes[nodes.length - 2];
-      for (let i2 = nodes.length - 3, j = 0; i2 >= 0; i2 -= 3) {
-        buffer2[j++] = nodes[i2];
-        buffer2[j++] = nodes[i2 + 1] - start;
-        buffer2[j++] = nodes[i2 + 2] - start;
+      for (let i3 = nodes.length - 3, j = 0; i3 >= 0; i3 -= 3) {
+        buffer2[j++] = nodes[i3];
+        buffer2[j++] = nodes[i3 + 1] - start;
+        buffer2[j++] = nodes[i3 + 2] - start;
         buffer2[j++] = j;
       }
       children2.push(new TreeBuffer(buffer2, nodes[2] - start, nodeSet));
       positions2.push(start - parentStart);
     }
   }
-  function makeBalanced(type, contextHash2) {
+  function makeBalanced(type2, contextHash2) {
     return (children2, positions2, length2) => {
       let lookAhead2 = 0, lastI = children2.length - 1, last, lookAheadProp;
       if (lastI >= 0 && (last = children2[lastI]) instanceof Tree) {
-        if (!lastI && last.type == type && last.length == length2)
+        if (!lastI && last.type == type2 && last.length == length2)
           return last;
         if (lookAheadProp = last.prop(NodeProp.lookAhead))
           lookAhead2 = positions2[lastI] + last.length + lookAheadProp - length2;
       }
-      return makeTree(type, children2, positions2, length2, lookAhead2, contextHash2);
+      return makeTree(type2, children2, positions2, length2, lookAhead2, contextHash2);
     };
   }
-  function makeRepeatLeaf(children2, positions2, base2, i2, from, to, type, lookAhead2, contextHash2) {
+  function makeRepeatLeaf(children2, positions2, base2, i3, from, to, type2, lookAhead2, contextHash2) {
     let localChildren = [], localPositions = [];
-    while (children2.length > i2) {
+    while (children2.length > i3) {
       localChildren.push(children2.pop());
       localPositions.push(positions2.pop() + base2 - from);
     }
-    children2.push(makeTree(nodeSet.types[type], localChildren, localPositions, to - from, lookAhead2 - to, contextHash2));
+    children2.push(makeTree(nodeSet.types[type2], localChildren, localPositions, to - from, lookAhead2 - to, contextHash2));
     positions2.push(from - base2);
   }
-  function makeTree(type, children2, positions2, length2, lookAhead2, contextHash2, props) {
+  function makeTree(type2, children2, positions2, length2, lookAhead2, contextHash2, props) {
     if (contextHash2) {
       let pair = [NodeProp.contextHash, contextHash2];
       props = props ? [pair].concat(props) : [pair];
@@ -18759,7 +21765,7 @@ function buildTree2(data) {
       let pair = [NodeProp.lookAhead, lookAhead2];
       props = props ? [pair].concat(props) : [pair];
     }
-    return new Tree(type, children2, positions2, length2, props);
+    return new Tree(type2, children2, positions2, length2, props);
   }
   function findBufferSize(maxSize, inRepeat) {
     let fork = cursor.fork();
@@ -18851,24 +21857,24 @@ function nodeSize(balanceType, node) {
 }
 function balanceRange(balanceType, children, positions, from, to, start, length, mkTop, mkTree) {
   let total = 0;
-  for (let i2 = from; i2 < to; i2++)
-    total += nodeSize(balanceType, children[i2]);
+  for (let i3 = from; i3 < to; i3++)
+    total += nodeSize(balanceType, children[i3]);
   let maxChild = Math.ceil(
     total * 1.5 / 8
     /* Balance.BranchFactor */
   );
   let localChildren = [], localPositions = [];
   function divide(children2, positions2, from2, to2, offset) {
-    for (let i2 = from2; i2 < to2; ) {
-      let groupFrom = i2, groupStart = positions2[i2], groupSize = nodeSize(balanceType, children2[i2]);
-      i2++;
-      for (; i2 < to2; i2++) {
-        let nextSize = nodeSize(balanceType, children2[i2]);
+    for (let i3 = from2; i3 < to2; ) {
+      let groupFrom = i3, groupStart = positions2[i3], groupSize = nodeSize(balanceType, children2[i3]);
+      i3++;
+      for (; i3 < to2; i3++) {
+        let nextSize = nodeSize(balanceType, children2[i3]);
         if (groupSize + nextSize >= maxChild)
           break;
         groupSize += nextSize;
       }
-      if (i2 == groupFrom + 1) {
+      if (i3 == groupFrom + 1) {
         if (groupSize > maxChild) {
           let only = children2[groupFrom];
           divide(only.children, only.positions, 0, only.children.length, positions2[groupFrom] + offset);
@@ -18876,8 +21882,8 @@ function balanceRange(balanceType, children, positions, from, to, start, length,
         }
         localChildren.push(children2[groupFrom]);
       } else {
-        let length2 = positions2[i2 - 1] + children2[i2 - 1].length - groupStart;
-        localChildren.push(balanceRange(balanceType, children2, positions2, groupFrom, i2, groupStart, length2, null, mkTree));
+        let length2 = positions2[i3 - 1] + children2[i3 - 1].length - groupStart;
+        localChildren.push(balanceRange(balanceType, children2, positions2, groupFrom, i3, groupStart, length2, null, mkTree));
       }
       localPositions.push(groupStart + offset - start);
     }
@@ -19018,9 +22024,9 @@ var Tag = class _Tag {
   /**
   @internal
   */
-  constructor(name2, set2, base2, modified) {
+  constructor(name2, set3, base2, modified) {
     this.name = name2;
-    this.set = set2;
+    this.set = set3;
     this.base = base2;
     this.modified = modified;
     this.id = nextTagID++;
@@ -19079,25 +22085,25 @@ var Modifier = class _Modifier {
     let exists = mods[0].instances.find((t2) => t2.base == base2 && sameArray2(mods, t2.modified));
     if (exists)
       return exists;
-    let set2 = [], tag = new Tag(base2.name, set2, base2, mods);
+    let set3 = [], tag = new Tag(base2.name, set3, base2, mods);
     for (let m3 of mods)
       m3.instances.push(tag);
     let configs = powerSet(mods);
     for (let parent of base2.set)
       if (!parent.modified.length)
         for (let config of configs)
-          set2.push(_Modifier.get(parent, config));
+          set3.push(_Modifier.get(parent, config));
     return tag;
   }
 };
 function sameArray2(a3, b) {
-  return a3.length == b.length && a3.every((x3, i2) => x3 == b[i2]);
+  return a3.length == b.length && a3.every((x3, i3) => x3 == b[i3]);
 }
 function powerSet(array) {
   let sets = [[]];
-  for (let i2 = 0; i2 < array.length; i2++) {
+  for (let i3 = 0; i3 < array.length; i3++) {
     for (let j = 0, e = sets.length; j < e; j++) {
-      sets.push(sets[j].concat(array[i2]));
+      sets.push(sets[j].concat(array[i3]));
     }
   }
   return sets.sort((a3, b) => b.length - a3.length);
@@ -19191,13 +22197,13 @@ var Rule = class {
 };
 Rule.empty = new Rule([], 2, null);
 function tagHighlighter(tags2, options) {
-  let map = /* @__PURE__ */ Object.create(null);
+  let map2 = /* @__PURE__ */ Object.create(null);
   for (let style of tags2) {
     if (!Array.isArray(style.tag))
-      map[style.tag.id] = style.class;
+      map2[style.tag.id] = style.class;
     else
       for (let tag of style.tag)
-        map[tag.id] = style.class;
+        map2[tag.id] = style.class;
   }
   let { scope, all = null } = options || {};
   return {
@@ -19205,7 +22211,7 @@ function tagHighlighter(tags2, options) {
       let cls = all;
       for (let tag of tags3) {
         for (let sub of tag.set) {
-          let tagClass = map[sub.id];
+          let tagClass = map2[sub.id];
           if (tagClass) {
             cls = cls ? cls + " " + tagClass : tagClass;
             break;
@@ -19710,10 +22716,10 @@ var Language = class {
             return;
         }
       }
-      for (let i2 = 0; i2 < tree.children.length; i2++) {
-        let ch = tree.children[i2];
+      for (let i3 = 0; i3 < tree.children.length; i3++) {
+        let ch = tree.children[i3];
         if (ch instanceof Tree)
-          explore(ch, tree.positions[i2] + from);
+          explore(ch, tree.positions[i3] + from);
       }
     };
     explore(syntaxTree(state), 0);
@@ -19738,8 +22744,8 @@ function topNodeAt(state, pos, side) {
   return tree;
 }
 function syntaxTree(state) {
-  let field = state.field(Language.state, false);
-  return field ? field.tree : Tree.empty;
+  let field2 = state.field(Language.state, false);
+  return field2 ? field2.tree : Tree.empty;
 }
 var DocInput = class {
   /**
@@ -19898,11 +22904,11 @@ var ParseContext = class _ParseContext {
       return false;
     this.viewport = viewport2;
     let startLen = this.skipped.length;
-    for (let i2 = 0; i2 < this.skipped.length; i2++) {
-      let { from, to } = this.skipped[i2];
+    for (let i3 = 0; i3 < this.skipped.length; i3++) {
+      let { from, to } = this.skipped[i3];
       if (from < viewport2.to && to > viewport2.from) {
         this.fragments = cutFragments(this.fragments, from, to);
-        this.skipped.splice(i2--, 1);
+        this.skipped.splice(i3--, 1);
       }
     }
     if (this.skipped.length >= startLen)
@@ -20060,8 +23066,8 @@ var parseWorker = /* @__PURE__ */ ViewPlugin.fromClass(class ParseWorker {
   scheduleWork() {
     if (this.working)
       return;
-    let { state } = this.view, field = state.field(Language.state);
-    if (field.tree != field.context.tree || !field.context.isDone(state.doc.length))
+    let { state } = this.view, field2 = state.field(Language.state);
+    if (field2.tree != field2.context.tree || !field2.context.isDone(state.doc.length))
       this.working = requestIdle(this.work);
   }
   work(deadline) {
@@ -20073,25 +23079,25 @@ var parseWorker = /* @__PURE__ */ ViewPlugin.fromClass(class ParseWorker {
     }
     if (this.chunkBudget <= 0)
       return;
-    let { state, viewport: { to: vpTo } } = this.view, field = state.field(Language.state);
-    if (field.tree == field.context.tree && field.context.isDone(
+    let { state, viewport: { to: vpTo } } = this.view, field2 = state.field(Language.state);
+    if (field2.tree == field2.context.tree && field2.context.isDone(
       vpTo + 1e5
       /* Work.MaxParseAhead */
     ))
       return;
     let endTime = Date.now() + Math.min(this.chunkBudget, 100, deadline && !isInputPending ? Math.max(25, deadline.timeRemaining() - 5) : 1e9);
-    let viewportFirst = field.context.treeLen < vpTo && state.doc.length > vpTo + 1e3;
-    let done = field.context.work(() => {
+    let viewportFirst = field2.context.treeLen < vpTo && state.doc.length > vpTo + 1e3;
+    let done = field2.context.work(() => {
       return isInputPending && isInputPending() || Date.now() > endTime;
     }, vpTo + (viewportFirst ? 0 : 1e5));
     this.chunkBudget -= Date.now() - now2;
     if (done || this.chunkBudget <= 0) {
-      field.context.takeTree();
-      this.view.dispatch({ effects: Language.setState.of(new LanguageState(field.context)) });
+      field2.context.takeTree();
+      this.view.dispatch({ effects: Language.setState.of(new LanguageState(field2.context)) });
     }
     if (this.chunkBudget > 0 && !(done && !viewportFirst))
       this.scheduleWork();
-    this.checkAsyncSchedule(field.context);
+    this.checkAsyncSchedule(field2.context);
   }
   checkAsyncSchedule(cx) {
     if (cx.scheduleOn) {
@@ -20140,7 +23146,7 @@ function getIndentUnit(state) {
   let unit = state.facet(indentUnit);
   return unit.charCodeAt(0) == 9 ? state.tabSize * unit.length : unit.length;
 }
-function indentString(state, cols) {
+function indentString2(state, cols) {
   let result = "", ts = state.tabSize, ch = state.facet(indentUnit)[0];
   if (ch == "	") {
     while (cols >= ts) {
@@ -20149,7 +23155,7 @@ function indentString(state, cols) {
     }
     ch = " ";
   }
-  for (let i2 = 0; i2 < cols; i2++)
+  for (let i3 = 0; i3 < cols; i3++)
     result += ch;
   return result;
 }
@@ -20252,8 +23258,8 @@ function syntaxIndentation(cx, ast, pos) {
     let add2 = [];
     for (let cur2 = inner; cur2 && !(cur2.from < stack.node.from || cur2.to > stack.node.to || cur2.from == stack.node.from && cur2.type == stack.node.type); cur2 = cur2.parent)
       add2.push(cur2);
-    for (let i2 = add2.length - 1; i2 >= 0; i2--)
-      stack = { node: add2[i2], next: stack };
+    for (let i3 = add2.length - 1; i3 >= 0; i3--)
+      stack = { node: add2[i3], next: stack };
   }
   return indentFor(stack, cx, pos);
 }
@@ -20389,7 +23395,7 @@ var HighlightStyle = class _HighlightStyle {
     }
     const all = typeof options.all == "string" ? options.all : options.all ? def(options.all) : void 0;
     const scopeOpt = options.scope;
-    this.scope = scopeOpt instanceof Language ? (type) => type.prop(languageDataProp) == scopeOpt.data : scopeOpt ? (type) => type == scopeOpt : void 0;
+    this.scope = scopeOpt instanceof Language ? (type2) => type2.prop(languageDataProp) == scopeOpt.data : scopeOpt ? (type2) => type2 == scopeOpt : void 0;
     this.style = tagHighlighter(specs.map((style) => ({
       tag: style.tag,
       class: style.class || def(Object.assign({}, style, { tag: null }))
@@ -20640,13 +23646,13 @@ function createTokenType(extra, tagStr) {
   let known = byTag[key];
   if (known)
     return known.id;
-  let type = byTag[key] = NodeType.define({
+  let type2 = byTag[key] = NodeType.define({
     id: typeArray.length,
     name: name2,
     props: [styleTags({ [name2]: tags$1 })]
   });
-  typeArray.push(type);
-  return type.id;
+  typeArray.push(type2);
+  return type2.id;
 }
 var marks = {
   rtl: /* @__PURE__ */ Decoration.mark({ class: "cm-iso", inclusive: true, attributes: { dir: "rtl" }, bidiIsolate: Direction.RTL }),
@@ -20691,9 +23697,9 @@ var CompletionContext = class {
   matchBefore(expr) {
     let line = this.state.doc.lineAt(this.pos);
     let start = Math.max(line.from, this.pos - 250);
-    let str = line.text.slice(start - line.from, this.pos - line.from);
-    let found = str.search(ensureAnchor(expr, false));
-    return found < 0 ? null : { from: start + found, to: this.pos, text: str.slice(found) };
+    let str2 = line.text.slice(start - line.from, this.pos - line.from);
+    let found = str2.search(ensureAnchor(expr, false));
+    return found < 0 ? null : { from: start + found, to: this.pos, text: str2.slice(found) };
   }
   /**
   Yields true when the query has been aborted. Can be useful in
@@ -20715,8 +23721,8 @@ var CompletionContext = class {
   true` will cause this query to be aborted for any document
   change.
   */
-  addEventListener(type, listener, options) {
-    if (type == "abort" && this.abortListeners) {
+  addEventListener(type2, listener, options) {
+    if (type2 == "abort" && this.abortListeners) {
       this.abortListeners.push(listener);
       if (options && options.onDocChange)
         this.abortOnDocChange = true;
@@ -20734,8 +23740,8 @@ function prefixMatch(options) {
   let first = /* @__PURE__ */ Object.create(null), rest = /* @__PURE__ */ Object.create(null);
   for (let { label } of options) {
     first[label[0]] = true;
-    for (let i2 = 1; i2 < label.length; i2++)
-      rest[label[i2]] = true;
+    for (let i3 = 1; i3 < label.length; i3++)
+      rest[label[i3]] = true;
   }
   let source = toSet(first) + toSet(rest) + "*$";
   return [new RegExp("^" + source), new RegExp(source)];
@@ -20806,10 +23812,10 @@ var FuzzyMatcher = class {
     this.score = 0;
     this.matched = [];
     for (let p = 0; p < pattern.length; ) {
-      let char = codePointAt2(pattern, p), size = codePointSize2(char);
+      let char = codePointAt3(pattern, p), size = codePointSize2(char);
       this.chars.push(char);
       let part = pattern.slice(p, p + size), upper = part.toUpperCase();
-      this.folded.push(codePointAt2(upper == part ? part.toLowerCase() : upper, 0));
+      this.folded.push(codePointAt3(upper == part ? part.toLowerCase() : upper, 0));
       p += size;
     }
     this.astral = pattern.length != this.chars.length;
@@ -20833,7 +23839,7 @@ var FuzzyMatcher = class {
       return null;
     let { chars, folded, any, precise, byWord } = this;
     if (chars.length == 1) {
-      let first = codePointAt2(word, 0), firstSize = codePointSize2(first);
+      let first = codePointAt3(word, 0), firstSize = codePointSize2(first);
       let score3 = firstSize == word.length ? 0 : -100;
       if (first == chars[0]) ;
       else if (first == folded[0])
@@ -20847,11 +23853,11 @@ var FuzzyMatcher = class {
       return this.ret(word.length == this.pattern.length ? 0 : -100, [0, this.pattern.length]);
     let len = chars.length, anyTo = 0;
     if (direct < 0) {
-      for (let i2 = 0, e = Math.min(word.length, 200); i2 < e && anyTo < len; ) {
-        let next = codePointAt2(word, i2);
+      for (let i3 = 0, e = Math.min(word.length, 200); i3 < e && anyTo < len; ) {
+        let next = codePointAt3(word, i3);
         if (next == chars[anyTo] || next == folded[anyTo])
-          any[anyTo++] = i2;
-        i2 += codePointSize2(next);
+          any[anyTo++] = i3;
+        i3 += codePointSize2(next);
       }
       if (anyTo < len)
         return null;
@@ -20860,31 +23866,31 @@ var FuzzyMatcher = class {
     let byWordTo = 0, byWordFolded = false;
     let adjacentTo = 0, adjacentStart = -1, adjacentEnd = -1;
     let hasLower = /[a-z]/.test(word), wordAdjacent = true;
-    for (let i2 = 0, e = Math.min(word.length, 200), prevType = 0; i2 < e && byWordTo < len; ) {
-      let next = codePointAt2(word, i2);
+    for (let i3 = 0, e = Math.min(word.length, 200), prevType = 0; i3 < e && byWordTo < len; ) {
+      let next = codePointAt3(word, i3);
       if (direct < 0) {
         if (preciseTo < len && next == chars[preciseTo])
-          precise[preciseTo++] = i2;
+          precise[preciseTo++] = i3;
         if (adjacentTo < len) {
           if (next == chars[adjacentTo] || next == folded[adjacentTo]) {
             if (adjacentTo == 0)
-              adjacentStart = i2;
-            adjacentEnd = i2 + 1;
+              adjacentStart = i3;
+            adjacentEnd = i3 + 1;
             adjacentTo++;
           } else {
             adjacentTo = 0;
           }
         }
       }
-      let ch, type = next < 255 ? next >= 48 && next <= 57 || next >= 97 && next <= 122 ? 2 : next >= 65 && next <= 90 ? 1 : 0 : (ch = fromCodePoint(next)) != ch.toLowerCase() ? 1 : ch != ch.toUpperCase() ? 2 : 0;
-      if (!i2 || type == 1 && hasLower || prevType == 0 && type != 0) {
+      let ch, type2 = next < 255 ? next >= 48 && next <= 57 || next >= 97 && next <= 122 ? 2 : next >= 65 && next <= 90 ? 1 : 0 : (ch = fromCodePoint(next)) != ch.toLowerCase() ? 1 : ch != ch.toUpperCase() ? 2 : 0;
+      if (!i3 || type2 == 1 && hasLower || prevType == 0 && type2 != 0) {
         if (chars[byWordTo] == next || folded[byWordTo] == next && (byWordFolded = true))
-          byWord[byWordTo++] = i2;
+          byWord[byWordTo++] = i3;
         else if (byWord.length)
           wordAdjacent = false;
       }
-      prevType = type;
-      i2 += codePointSize2(next);
+      prevType = type2;
+      i3 += codePointSize2(next);
     }
     if (byWordTo == len && byWord[0] == 0 && wordAdjacent)
       return this.result(-100 + (byWordFolded ? -200 : 0), byWord, word);
@@ -20899,14 +23905,14 @@ var FuzzyMatcher = class {
     return chars.length == 2 ? null : this.result((any[0] ? -700 : 0) + -200 + -1100, any, word);
   }
   result(score3, positions, word) {
-    let result = [], i2 = 0;
+    let result = [], i3 = 0;
     for (let pos of positions) {
-      let to = pos + (this.astral ? codePointSize2(codePointAt2(word, pos)) : 1);
-      if (i2 && result[i2 - 1] == pos)
-        result[i2 - 1] = to;
+      let to = pos + (this.astral ? codePointSize2(codePointAt3(word, pos)) : 1);
+      if (i3 && result[i3 - 1] == pos)
+        result[i3 - 1] = to;
       else {
-        result[i2++] = pos;
-        result[i2++] = to;
+        result[i3++] = pos;
+        result[i3++] = to;
       }
     }
     return this.ret(score3 - word.length, result);
@@ -21196,14 +24202,14 @@ var CompletionTooltip = class {
     this.view.requestMeasure(this.placeInfoReq);
   }
   updateSelectedOption(selected) {
-    let set2 = null;
-    for (let opt = this.list.firstChild, i2 = this.range.from; opt; opt = opt.nextSibling, i2++) {
+    let set3 = null;
+    for (let opt = this.list.firstChild, i3 = this.range.from; opt; opt = opt.nextSibling, i3++) {
       if (opt.nodeName != "LI" || !opt.id) {
-        i2--;
-      } else if (i2 == selected) {
+        i3--;
+      } else if (i3 == selected) {
         if (!opt.hasAttribute("aria-selected")) {
           opt.setAttribute("aria-selected", "true");
-          set2 = opt;
+          set3 = opt;
         }
       } else {
         if (opt.hasAttribute("aria-selected")) {
@@ -21212,9 +24218,9 @@ var CompletionTooltip = class {
         }
       }
     }
-    if (set2)
-      scrollIntoView2(this.list, set2);
-    return set2;
+    if (set3)
+      scrollIntoView2(this.list, set3);
+    return set3;
   }
   measureInfo() {
     let sel = this.dom.querySelector("[aria-selected]");
@@ -21254,11 +24260,11 @@ var CompletionTooltip = class {
         e.preventDefault();
     });
     let curSection = null;
-    for (let i2 = range.from; i2 < range.to; i2++) {
-      let { completion, match } = options[i2], { section } = completion;
+    for (let i3 = range.from; i3 < range.to; i3++) {
+      let { completion, match } = options[i3], { section } = completion;
       if (section) {
         let name2 = typeof section == "string" ? section : section.name;
-        if (name2 != curSection && (i2 > range.from || range.from == 0)) {
+        if (name2 != curSection && (i3 > range.from || range.from == 0)) {
           curSection = name2;
           if (typeof section != "string" && section.header) {
             ul.appendChild(section.header(section));
@@ -21269,7 +24275,7 @@ var CompletionTooltip = class {
         }
       }
       const li = ul.appendChild(document.createElement("li"));
-      li.id = id + "-" + i2;
+      li.id = id + "-" + i3;
       li.setAttribute("role", "option");
       let cls = this.optionClass(completion);
       if (cls)
@@ -21380,11 +24386,11 @@ function sortOptions(active, state) {
   return result;
 }
 var CompletionDialog = class _CompletionDialog {
-  constructor(options, attrs, tooltip, timestamp, selected, disabled) {
+  constructor(options, attrs, tooltip, timestamp2, selected, disabled) {
     this.options = options;
     this.attrs = attrs;
     this.tooltip = tooltip;
-    this.timestamp = timestamp;
+    this.timestamp = timestamp2;
     this.selected = selected;
     this.disabled = disabled;
   }
@@ -21400,9 +24406,9 @@ var CompletionDialog = class _CompletionDialog {
     let selected = state.facet(completionConfig).selectOnOpen ? 0 : -1;
     if (prev && prev.selected != selected && prev.selected != -1) {
       let selectedValue = prev.options[prev.selected].completion;
-      for (let i2 = 0; i2 < options.length; i2++)
-        if (options[i2].completion == selectedValue) {
-          selected = i2;
+      for (let i3 = 0; i3 < options.length; i3++)
+        if (options[i3].completion == selectedValue) {
+          selected = i3;
           break;
         }
     }
@@ -21442,7 +24448,7 @@ var CompletionState = class _CompletionState {
       );
       return value.update(tr, conf);
     });
-    if (active.length == this.active.length && active.every((a3, i2) => a3 == this.active[i2]))
+    if (active.length == this.active.length && active.every((a3, i3) => a3 == this.active[i3]))
       active = this.active;
     let open = this.open, didSet = tr.effects.some((e) => e.is(setActiveEffect));
     if (open && tr.docChanged)
@@ -21521,20 +24527,20 @@ var ActiveSource = class _ActiveSource {
     return this.state == 1;
   }
   update(tr, conf) {
-    let type = getUpdateType(tr, conf), value = this;
-    if (type & 8 || type & 16 && this.touches(tr))
+    let type2 = getUpdateType(tr, conf), value = this;
+    if (type2 & 8 || type2 & 16 && this.touches(tr))
       value = new _ActiveSource(
         value.source,
         0
         /* State.Inactive */
       );
-    if (type & 4 && value.state == 0)
+    if (type2 & 4 && value.state == 0)
       value = new _ActiveSource(
         this.source,
         1
         /* State.Pending */
       );
-    value = value.updateFor(tr, type);
+    value = value.updateFor(tr, type2);
     for (let effect of tr.effects) {
       if (effect.is(startCompletionEffect))
         value = new _ActiveSource(value.source, 1, effect.value);
@@ -21552,7 +24558,7 @@ var ActiveSource = class _ActiveSource {
     }
     return value;
   }
-  updateFor(tr, type) {
+  updateFor(tr, type2) {
     return this.map(tr.changes);
   }
   map(changes) {
@@ -21573,19 +24579,19 @@ var ActiveResult = class _ActiveResult extends ActiveSource {
   hasResult() {
     return true;
   }
-  updateFor(tr, type) {
+  updateFor(tr, type2) {
     var _a2;
-    if (!(type & 3))
+    if (!(type2 & 3))
       return this.map(tr.changes);
     let result = this.result;
     if (result.map && !tr.changes.empty)
       result = result.map(result, tr.changes);
     let from = tr.changes.mapPos(this.from), to = tr.changes.mapPos(this.to, 1);
     let pos = cur(tr.state);
-    if (pos > to || !result || type & 2 && (cur(tr.startState) == this.from || pos < this.limit))
+    if (pos > to || !result || type2 & 2 && (cur(tr.startState) == this.from || pos < this.limit))
       return new ActiveSource(
         this.source,
-        type & 4 ? 1 : 0
+        type2 & 4 ? 1 : 0
         /* State.Inactive */
       );
     let limit = tr.changes.mapPos(this.limit);
@@ -21719,11 +24725,11 @@ var completionPlugin = /* @__PURE__ */ ViewPlugin.fromClass(class {
     if (!update.selectionSet && !update.docChanged && update.startState.field(completionState) == cState)
       return;
     let doesReset = update.transactions.some((tr) => {
-      let type = getUpdateType(tr, conf);
-      return type & 8 || (tr.selection || tr.docChanged) && !(type & 3);
+      let type2 = getUpdateType(tr, conf);
+      return type2 & 8 || (tr.selection || tr.docChanged) && !(type2 & 3);
     });
-    for (let i2 = 0; i2 < this.running.length; i2++) {
-      let query = this.running[i2];
+    for (let i3 = 0; i3 < this.running.length; i3++) {
+      let query = this.running[i3];
       if (doesReset || query.context.abortOnDocChange && update.docChanged || query.updates.length + update.transactions.length > MaxUpdateCount && Date.now() - query.time > MinAbortTime) {
         for (let handler of query.context.abortListeners) {
           try {
@@ -21733,7 +24739,7 @@ var completionPlugin = /* @__PURE__ */ ViewPlugin.fromClass(class {
           }
         }
         query.context.abortListeners = null;
-        this.running.splice(i2--, 1);
+        this.running.splice(i3--, 1);
       } else {
         query.updates.push(...update.transactions);
       }
@@ -21793,11 +24799,11 @@ var completionPlugin = /* @__PURE__ */ ViewPlugin.fromClass(class {
     this.debounceAccept = -1;
     let updated = [];
     let conf = this.view.state.facet(completionConfig), cState = this.view.state.field(completionState);
-    for (let i2 = 0; i2 < this.running.length; i2++) {
-      let query = this.running[i2];
+    for (let i3 = 0; i3 < this.running.length; i3++) {
+      let query = this.running[i3];
       if (query.done === void 0)
         continue;
-      this.running.splice(i2--, 1);
+      this.running.splice(i3--, 1);
       if (query.done) {
         let pos = cur(query.updates.length ? query.updates[0].startState : this.view.state);
         let limit = Math.min(pos, query.done.from + (query.active.explicit ? 0 : 1));
@@ -21853,11 +24859,11 @@ var completionPlugin = /* @__PURE__ */ ViewPlugin.fromClass(class {
 var windows = typeof navigator == "object" && /* @__PURE__ */ /Win/.test(navigator.platform);
 var commitCharacters = /* @__PURE__ */ Prec.highest(/* @__PURE__ */ EditorView.domEventHandlers({
   keydown(event, view) {
-    let field = view.state.field(completionState, false);
-    if (!field || !field.open || field.open.disabled || field.open.selected < 0 || event.key.length > 1 || event.ctrlKey && !(windows && event.altKey) || event.metaKey)
+    let field2 = view.state.field(completionState, false);
+    if (!field2 || !field2.open || field2.open.disabled || field2.open.selected < 0 || event.key.length > 1 || event.ctrlKey && !(windows && event.altKey) || event.metaKey)
       return false;
-    let option = field.open.options[field.open.selected];
-    let result = field.active.find((a3) => a3.source == option.source);
+    let option = field2.open.options[field2.open.selected];
+    let result = field2.active.find((a3) => a3.source == option.source);
     let commitChars = option.completion.commitCharacters || result.result.commitCharacters;
     if (commitChars && commitChars.indexOf(event.key) > -1)
       applyCompletion(view, option);
@@ -22106,18 +25112,18 @@ function changeBlockComment(option, state, ranges = state.selection.ranges) {
   let tokens = ranges.map((r) => getConfig(state, r.from).block);
   if (!tokens.every((c3) => c3))
     return null;
-  let comments = ranges.map((r, i2) => findBlockComment(state, tokens[i2], r.from, r.to));
+  let comments = ranges.map((r, i3) => findBlockComment(state, tokens[i3], r.from, r.to));
   if (option != 2 && !comments.every((c3) => c3)) {
-    return { changes: state.changes(ranges.map((range, i2) => {
-      if (comments[i2])
+    return { changes: state.changes(ranges.map((range, i3) => {
+      if (comments[i3])
         return [];
-      return [{ from: range.from, insert: tokens[i2].open + " " }, { from: range.to, insert: " " + tokens[i2].close }];
+      return [{ from: range.from, insert: tokens[i3].open + " " }, { from: range.to, insert: " " + tokens[i3].close }];
     })) };
   } else if (option != 1 && comments.some((c3) => c3)) {
     let changes = [];
-    for (let i2 = 0, comment2; i2 < comments.length; i2++)
-      if (comment2 = comments[i2]) {
-        let token = tokens[i2], { open, close } = comment2;
+    for (let i3 = 0, comment2; i3 < comments.length; i3++)
+      if (comment2 = comments[i3]) {
+        let token = tokens[i3], { open, close } = comment2;
         changes.push({ from: open.pos - token.open.length, to: open.pos + open.margin }, { from: close.pos - close.margin, to: close.pos + token.close.length });
       }
     return { changes };
@@ -22148,9 +25154,9 @@ function changeLineComment(option, state, ranges = state.selection.ranges) {
       pos = line.to + 1;
     }
     if (minIndent < 1e9) {
-      for (let i2 = startI; i2 < lines.length; i2++)
-        if (lines[i2].indent < lines[i2].line.text.length)
-          lines[i2].indent = minIndent;
+      for (let i3 = startI; i3 < lines.length; i3++)
+        if (lines[i3].indent < lines[i3].line.text.length)
+          lines[i3].indent = minIndent;
     }
     if (lines.length == startI + 1)
       lines[startI].single = true;
@@ -22225,8 +25231,8 @@ var historyField_ = /* @__PURE__ */ StateField.define({
   toJSON(value) {
     return { done: value.done.map((e) => e.toJSON()), undone: value.undone.map((e) => e.toJSON()) };
   },
-  fromJSON(json) {
-    return new HistoryState(json.done.map(HistEvent.fromJSON), json.undone.map(HistEvent.fromJSON));
+  fromJSON(json2) {
+    return new HistoryState(json2.done.map(HistEvent.fromJSON), json2.undone.map(HistEvent.fromJSON));
   }
 });
 function history(config = {}) {
@@ -22282,8 +25288,8 @@ var HistEvent = class _HistEvent {
       selectionsAfter: this.selectionsAfter.map((s) => s.toJSON())
     };
   }
-  static fromJSON(json) {
-    return new _HistEvent(json.changes && ChangeSet.fromJSON(json.changes), [], json.mapped && ChangeDesc.fromJSON(json.mapped), json.startSelection && EditorSelection.fromJSON(json.startSelection), json.selectionsAfter.map(EditorSelection.fromJSON));
+  static fromJSON(json2) {
+    return new _HistEvent(json2.changes && ChangeSet.fromJSON(json2.changes), [], json2.mapped && ChangeDesc.fromJSON(json2.mapped), json2.startSelection && EditorSelection.fromJSON(json2.startSelection), json2.selectionsAfter.map(EditorSelection.fromJSON));
   }
   // This does not check `addToHistory` and such, it assumes the
   // transaction needs to be converted to an item. Returns null when
@@ -22313,8 +25319,8 @@ function isAdjacent(a3, b) {
   let ranges = [], isAdjacent2 = false;
   a3.iterChangedRanges((f, t2) => ranges.push(f, t2));
   b.iterChangedRanges((_f, _t, f, t2) => {
-    for (let i2 = 0; i2 < ranges.length; ) {
-      let from = ranges[i2++], to = ranges[i2++];
+    for (let i3 = 0; i3 < ranges.length; ) {
+      let from = ranges[i3++], to = ranges[i3++];
       if (t2 >= from && f <= to)
         isAdjacent2 = true;
     }
@@ -22322,7 +25328,7 @@ function isAdjacent(a3, b) {
   return isAdjacent2;
 }
 function eqSelectionShape(a3, b) {
-  return a3.ranges.length == b.ranges.length && a3.ranges.filter((r, i2) => r.empty != b.ranges[i2].empty).length === 0;
+  return a3.ranges.length == b.ranges.length && a3.ranges.filter((r, i3) => r.empty != b.ranges[i3].empty).length === 0;
 }
 function conc(a3, b) {
   return !a3.length ? b : !b.length ? a3 : a3.concat(b);
@@ -22567,14 +25573,14 @@ var cursorLineBoundaryLeft = (view) => moveSel(view, (range) => moveByLineBounda
 var cursorLineBoundaryRight = (view) => moveSel(view, (range) => moveByLineBoundary(view, range, ltrAtCursor(view)));
 var cursorLineStart = (view) => moveSel(view, (range) => EditorSelection.cursor(view.lineBlockAt(range.head).from, 1));
 var cursorLineEnd = (view) => moveSel(view, (range) => EditorSelection.cursor(view.lineBlockAt(range.head).to, -1));
-function toMatchingBracket(state, dispatch2, extend) {
+function toMatchingBracket(state, dispatch2, extend3) {
   let found = false, selection = updateSel(state.selection, (range) => {
     let matching = matchBrackets(state, range.head, -1) || matchBrackets(state, range.head, 1) || range.head > 0 && matchBrackets(state, range.head - 1, 1) || range.head < state.doc.length && matchBrackets(state, range.head + 1, -1);
     if (!matching || !matching.end)
       return range;
     found = true;
     let head = matching.start.from == range.head ? matching.end.to : matching.end.from;
-    return extend ? EditorSelection.range(range.anchor, head) : EditorSelection.cursor(head);
+    return extend3 ? EditorSelection.range(range.anchor, head) : EditorSelection.cursor(head);
   });
   if (!found)
     return false;
@@ -22762,7 +25768,7 @@ var deleteByChar = (target, forward, byIndentUnit) => deleteBy(target, (range) =
     if (before[before.length - 1] == "	")
       return pos - 1;
     let col = countColumn(before, state.tabSize), drop = col % getIndentUnit(state) || getIndentUnit(state);
-    for (let i2 = 0; i2 < drop && before[before.length - 1 - i2] == " "; i2++)
+    for (let i3 = 0; i3 < drop && before[before.length - 1 - i3] == " "; i3++)
       pos--;
     targetPos = pos;
   } else {
@@ -22962,9 +25968,9 @@ function newlineAndIndent(atEof) {
         ({ from, to } = explode);
       else if (from > line.from && from < line.from + 100 && !/\S/.test(line.text.slice(0, from)))
         from = line.from;
-      let insert2 = ["", indentString(state, indent)];
+      let insert2 = ["", indentString2(state, indent)];
       if (explode)
-        insert2.push(indentString(state, cx.lineIndent(line.from, -1)));
+        insert2.push(indentString2(state, cx.lineIndent(line.from, -1)));
       return {
         changes: { from, to, insert: Text.of(insert2) },
         range: EditorSelection.cursor(from + 1 + insert2[1].length)
@@ -23008,7 +26014,7 @@ var indentSelection = ({ state, dispatch: dispatch2 }) => {
     if (!/\S/.test(line.text))
       indent = 0;
     let cur2 = /^\s*/.exec(line.text)[0];
-    let norm = indentString(state, indent);
+    let norm = indentString2(state, indent);
     if (cur2 != norm || range.from < line.from + cur2.length) {
       updated[line.from] = indent;
       changes2.push({ from: line.from, to: line.from + cur2.length, insert: norm });
@@ -23034,7 +26040,7 @@ var indentLess = ({ state, dispatch: dispatch2 }) => {
     if (!space)
       return;
     let col = countColumn(space, state.tabSize), keep = 0;
-    let insert2 = indentString(state, Math.max(0, col - getIndentUnit(state)));
+    let insert2 = indentString2(state, Math.max(0, col - getIndentUnit(state)));
     while (keep < space.length && keep < insert2.length && space.charCodeAt(keep) == insert2.charCodeAt(keep))
       keep++;
     changes.push({ from: line.from + keep, to: line.from + space.length, insert: insert2.slice(keep) });
@@ -23533,15 +26539,27 @@ var LAYOUTS = [
   { label: "graph.layoutFolders", mode: "folder", title: "graph.clusterFolder" },
   { label: "graph.layoutNested", mode: "nested", title: "graph.clusterNested" }
 ];
+var VIEWS = ["notes", "skills", "both"];
+var VIEW_LABELS = { both: "graph.viewBoth", notes: "graph.viewNotes", skills: "graph.viewSkills" };
+var NO_SKILLS = { failed: 0, skills: [], status: "idle", error: void 0 };
+var noSubscription = () => () => void 0;
+var noSkills = () => NO_SKILLS;
 var LABEL_NEXT = { always: "never", auto: "always", never: "auto" };
 var LABEL_NAMES = { always: "settings.labelsAlways", auto: "settings.labelsAuto", never: "settings.labelsNever" };
-function VaultWorkspace({ copyText, fs, prefs: prefsStore, store }) {
+function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
   const t2 = usePluginI18n7(PLUGIN_ID);
   const state = useSyncExternalStore2(store.subscribe, store.get);
   const prefs = useSyncExternalStore2(prefsStore.subscribe, prefsStore.get);
   const areaRef = useRef6(null);
   const [search, setSearch] = useState5("");
   const [local, setLocal] = useState5(false);
+  const skillState = useSyncExternalStore2(skills?.subscribe ?? noSubscription, skills?.get ?? noSkills);
+  const view = skills ? prefs.view : "notes";
+  useEffect6(() => {
+    if (view !== "notes") {
+      void skills?.load();
+    }
+  }, [prefs.skillsRoot, skills, view]);
   useEffect6(() => {
     const onFocus = () => void store.scan(store.get().notes.length < FULL_RESCAN_LIMIT ? "full" : "dirs");
     window.addEventListener("focus", onFocus);
@@ -23553,19 +26571,32 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, store }) {
     return () => window.removeEventListener("blur", onBlur);
   }, [store]);
   const { active, graph, notes, root, tabs, vault } = state;
-  const hiddenInGraph = useMemo5(() => new Set(vault.hiddenInGraph), [vault.hiddenInGraph]);
+  const hiddenInGraph = useMemo5(
+    () => new Set(
+      vault.hiddenInGraph.filter((entry) => view === "both" || entry.startsWith(SKILL_PREFIX) === (view === "skills"))
+    ),
+    [vault.hiddenInGraph, view]
+  );
   const pinned = useMemo5(() => new Set(vault.pinned), [vault.pinned]);
   const expanded = useMemo5(() => new Set(vault.expanded), [vault.expanded]);
   const openRels = useMemo5(() => new Set(tabs.map((tab) => tab.rel)), [tabs]);
+  const viewGraph = useMemo5(() => buildViewGraph(graph, skillState.skills, view, root), [graph, root, skillState.skills, view]);
+  const activeShown = useMemo5(() => !!active && viewGraph.nodes.some((node) => node.id === active), [active, viewGraph]);
   const shown = useMemo5(
-    () => filterGraph(graph, {
+    () => filterGraph(viewGraph, {
       hiddenFolders: hiddenInGraph,
-      local: local && active ? { depth: 1, rel: active } : null,
-      showOrphans: prefs.showOrphans
+      local: local && active && activeShown ? { depth: 1, rel: active } : null,
+      showOrphans: prefs.showOrphans,
+      showSkillOrphans: prefs.showSkillOrphans
     }),
-    [active, graph, hiddenInGraph, local, prefs.showOrphans]
+    [active, activeShown, hiddenInGraph, local, prefs.showOrphans, prefs.showSkillOrphans, viewGraph]
   );
-  const legendFolders = useMemo5(() => [...new Set(graph.nodes.map((node) => node.folder))].sort(), [graph]);
+  const legendFolders = useMemo5(() => [...new Set(viewGraph.nodes.map((node) => node.folder))].sort(), [viewGraph]);
+  const orphanPref = view === "skills" ? "showSkillOrphans" : "showOrphans";
+  const viewPositions = useMemo5(
+    () => view === "notes" ? vault.positions : Object.fromEntries(vault.pinned.flatMap((id) => vault.positions[id] ? [[id, vault.positions[id]]] : [])),
+    [vault.pinned, vault.positions, view]
+  );
   const getTitles = useCallback(() => store.get().notes.map((note) => noteTitle(note.rel)), [store]);
   const resolveAsset = useMemo5(() => assetResolver(state.assets.map((asset) => asset.rel)), [state.assets]);
   const resolveNote = useMemo5(() => linkResolver(notes.map((note) => note.rel)), [notes]);
@@ -23611,12 +26642,19 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, store }) {
   };
   const openRel = useCallback(
     (rel) => {
+      if (rel.startsWith(SKILL_PREFIX)) {
+        const node = viewGraph.nodes.find((item) => item.id === rel);
+        if (node) {
+          store.notify("info", skillSummary(node, t2));
+        }
+        return;
+      }
       store.open(rel);
       if (prefsStore.get().noteFrac === 0) {
         prefsStore.set({ noteFrac: 0.5 });
       }
     },
-    [prefsStore, store]
+    [prefsStore, store, t2, viewGraph]
   );
   const startDrag = (event) => {
     const area = areaRef.current;
@@ -23644,7 +26682,9 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, store }) {
   const hasNotes = tabs.length > 0;
   const frac = hasNotes ? prefs.noteFrac : 0;
   const failed = state.status.error;
-  const noNotes = !failed && !state.status.loading && notes.length === 0;
+  const skillsBusy = view !== "notes" && (skillState.status === "loading" || skillState.status === "idle");
+  const noNotes = !failed && !state.status.loading && !skillsBusy && (view === "notes" ? notes.length === 0 : viewGraph.nodes.length === 0);
+  const skillProblem = view === "notes" ? null : skillState.status === "error" ? skillState.error === NO_ACCESS ? t2("skills.noAccess") : skillState.error === "unavailable" ? t2("skills.unavailable") : t2("skills.error", skillState.error) : skillState.failed > 0 ? t2("skills.failed", skillState.failed) : null;
   return /* @__PURE__ */ jsxs7("div", { className: "vc-root", children: [
     /* @__PURE__ */ jsx8("div", { className: "vc-tree-col", style: { width: prefs.treeOpen ? "15rem" : "1.75rem" }, children: prefs.treeOpen ? /* @__PURE__ */ jsx8(
       FileTree,
@@ -23664,7 +26704,12 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, store }) {
         onMove: (rel, dest) => store.move(rel, dest),
         onOpen: openRel,
         onRename: (rel, name2) => store.rename(rel, name2),
-        onRescan: () => void store.scan("full"),
+        onRescan: () => {
+          void store.scan("full");
+          if (view !== "notes") {
+            void skills?.load(true);
+          }
+        },
         onSwitchVault: (next) => prefsStore.useVault(next),
         onToggleCollapse: () => prefsStore.set({ treeOpen: false }),
         onToggleHidden: () => prefsStore.set({ showHidden: !prefs.showHidden }),
@@ -23689,6 +26734,7 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, store }) {
         /* @__PURE__ */ jsx8("span", { style: { flex: 1 }, children: warnings.map((item) => t2(`warn.${item.kind}`, item.path)).join(" ") }),
         /* @__PURE__ */ jsx8("button", { className: "vc-btn", onClick: () => setDismissedWarnings(warningKey), type: "button", children: t2("warn.dismiss") })
       ] }),
+      skillProblem && /* @__PURE__ */ jsx8("div", { className: "vc-banner vc-danger", role: "alert", children: /* @__PURE__ */ jsx8("span", { style: { flex: 1 }, children: skillProblem }) }),
       state.notice && /* @__PURE__ */ jsx8(
         "button",
         {
@@ -23720,13 +26766,13 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, store }) {
                 failed === NO_ACCESS && /* @__PURE__ */ jsx8("div", { className: "vc-dim", children: t2("empty.sameFolderHint") }),
                 failed === NO_ACCESS && grantedChoices
               ] }) : noNotes ? /* @__PURE__ */ jsxs7("div", { className: "vc-empty", tabIndex: -1, children: [
-                /* @__PURE__ */ jsx8("div", { children: t2("empty.noNotes") }),
+                /* @__PURE__ */ jsx8("div", { children: t2(view === "skills" ? "skills.none" : "empty.noNotes") }),
                 /* @__PURE__ */ jsx8(
                   HiddenControls,
                   {
-                    entries: vault.hiddenInGraph,
+                    entries: [...hiddenInGraph],
                     legendFolders,
-                    nodes: graph.nodes,
+                    nodes: viewGraph.nodes,
                     onClear: () => store.clearHiddenInGraph(),
                     onShow: (path) => store.showInGraph(path)
                   }
@@ -23736,7 +26782,7 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, store }) {
                 {
                   cluster: prefs.cluster,
                   edges: prefs.edges,
-                  fullGraph: graph,
+                  fullGraph: viewGraph,
                   graph: shown,
                   hiddenFolders: hiddenInGraph,
                   labels: prefs.labels,
@@ -23745,22 +26791,23 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, store }) {
                   onHidePath: (path) => store.hideInGraph(path),
                   onOpen: openRel,
                   onShowPath: (path) => store.showInGraph(path),
-                  nestedPositions: vault.nestedPositions,
-                  onNestedPositions: (positions) => store.setNestedPositions(positions),
-                  onPositions: (mode, positions) => store.setPositions(mode, positions),
+                  nestedPositions: view === "notes" ? vault.nestedPositions : void 0,
+                  onNestedPositions: (positions) => view === "notes" && store.setNestedPositions(positions),
+                  onPositions: (mode, positions) => view === "notes" && store.setPositions(mode, positions),
                   onToggleFolder: (folder) => store.toggleFolderInGraph(folder),
                   onTogglePin: (rel) => store.togglePin(rel),
                   openRels,
                   pinned,
-                  positions: vault.positions,
-                  positionsMode: vault.positionsMode,
+                  positions: viewPositions,
+                  positionsMode: view === "notes" ? vault.positionsMode : void 0,
                   search,
                   selected: active,
                   tierEdges: !local,
                   touched: state.touched
-                }
+                },
+                view
               ),
-              !failed && !noNotes && /* @__PURE__ */ jsxs7("div", { className: "vc-toolbar", children: [
+              !failed && (!noNotes || skills) && /* @__PURE__ */ jsxs7("div", { className: "vc-toolbar", children: [
                 /* @__PURE__ */ jsx8(
                   "input",
                   {
@@ -23782,7 +26829,7 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, store }) {
                     "aria-pressed": local,
                     className: "vc-toggle",
                     "data-on": local,
-                    disabled: !active,
+                    disabled: !activeShown,
                     onClick: () => setLocal(!local),
                     title: t2("graph.local"),
                     type: "button",
@@ -23792,13 +26839,35 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, store }) {
                 /* @__PURE__ */ jsx8(
                   "button",
                   {
-                    "aria-pressed": prefs.showOrphans,
+                    "aria-pressed": prefs[orphanPref],
                     className: "vc-toggle",
-                    "data-on": prefs.showOrphans,
-                    onClick: () => prefsStore.set({ showOrphans: !prefs.showOrphans }),
+                    "data-on": prefs[orphanPref],
+                    onClick: () => prefsStore.set({ [orphanPref]: !prefs[orphanPref] }),
                     title: t2("graph.orphans"),
                     type: "button",
                     children: /* @__PURE__ */ jsx8(Codicon4, { name: "circle-small", size: "0.95rem" })
+                  }
+                ),
+                skills && /* @__PURE__ */ jsx8("div", { "aria-label": t2("graph.view"), className: "vc-seg", role: "radiogroup", children: VIEWS.map((mode) => /* @__PURE__ */ jsx8(
+                  "button",
+                  {
+                    "aria-checked": view === mode,
+                    onClick: () => prefsStore.set({ view: mode }),
+                    role: "radio",
+                    type: "button",
+                    children: t2(VIEW_LABELS[mode])
+                  },
+                  mode
+                )) }),
+                view !== "notes" && /* @__PURE__ */ jsx8(
+                  "button",
+                  {
+                    "aria-label": t2("skills.reload"),
+                    className: "vc-toggle",
+                    onClick: () => void skills?.load(true),
+                    title: t2("skills.reload"),
+                    type: "button",
+                    children: /* @__PURE__ */ jsx8(Codicon4, { name: "refresh", size: "0.85rem" })
                   }
                 ),
                 /* @__PURE__ */ jsx8("div", { "aria-label": t2("graph.layout"), className: "vc-seg", role: "radiogroup", children: LAYOUTS.map(({ mode, label, title }) => /* @__PURE__ */ jsx8(
@@ -23838,7 +26907,7 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, store }) {
                     children: "Aa"
                   }
                 ),
-                state.status.loading && /* @__PURE__ */ jsx8("span", { className: "vc-dim", children: "\u2026" })
+                (state.status.loading || skillsBusy) && /* @__PURE__ */ jsx8("span", { className: "vc-dim", children: "\u2026" })
               ] })
             ] }),
             hasNotes && /* @__PURE__ */ jsxs7(Fragment4, { children: [
@@ -23907,6 +26976,8 @@ var plugin = {
     const fs = vaultFsFrom(ctx.files);
     const copyText = async (text) => await ctx.os?.writeClipboard(text) ?? false;
     const prefs = new PrefsStore(ctx.storage);
+    const catalog = host2.skills && host2.request ? { detail: (id) => host2.request("learning.detail", { id }), list: () => host2.skills.list() } : null;
+    const skills = new SkillStore(fs, prefs, catalog);
     let store = null;
     let close = null;
     const open = () => {
@@ -23924,7 +26995,7 @@ var plugin = {
           }
           close = null;
         },
-        render: () => /* @__PURE__ */ jsx9(VaultWorkspace, { copyText, fs, prefs, store: current }),
+        render: () => /* @__PURE__ */ jsx9(VaultWorkspace, { copyText, fs, prefs, skills, store: current }),
         title: ctx.i18n.t("vault.title")
       });
       return current;

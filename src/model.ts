@@ -14,16 +14,24 @@ export interface VaultNote {
 
 export interface GraphNode {
   degree: number
+  /** Skills only: the frontmatter description. */
+  description?: string
   /** Full folder path (`A/B`), '' for notes at the vault root — the key of the folder tree. */
   dir: string
   /** Top-level folder, '' for notes at the vault root — the cluster key. */
   folder: string
   id: string
+  /** Absent for vault notes. */
+  kind?: 'skill'
   tags: string[]
   title: string
+  /** Skills only: references that match nothing, so they draw no edge. */
+  unresolved?: { links: string[]; paths: string[]; related: string[] }
 }
 
 export interface GraphEdge {
+  /** Absent for vault wikilinks; else a skill's `related_skills`, body wikilink or vault path reference. */
+  kind?: 'link' | 'path' | 'related'
   source: string
   target: string
 }
@@ -350,6 +358,8 @@ export interface GraphFilter {
   /** Restrict to the neighbourhood of this note. */
   local: null | { depth: number; rel: string }
   showOrphans: boolean
+  /** Unlinked skills have their own switch (default on): most skills declare no relations. */
+  showSkillOrphans?: boolean
 }
 
 /** The subgraph the view draws. Search is NOT applied here — it dims instead of removing. */
@@ -374,7 +384,9 @@ export function filterGraph(graph: VaultGraph, filter: GraphFilter): VaultGraph 
         node =>
           !hidden(node.dir) &&
           (!allowed || allowed.has(node.id)) &&
-          (filter.showOrphans || node.degree > 0 || node.id === filter.local?.rel)
+          ((node.kind === 'skill' ? (filter.showSkillOrphans ?? true) : filter.showOrphans) ||
+            node.degree > 0 ||
+            node.id === filter.local?.rel)
       )
       .map(node => node.id)
   )
@@ -395,7 +407,9 @@ export function matchesSearch(node: GraphNode, query: string): boolean {
 
   return q.startsWith('#')
     ? node.tags.some(tag => tag.startsWith(q.slice(1)))
-    : node.title.toLowerCase().includes(q) || node.id.toLowerCase().includes(q)
+    : node.title.toLowerCase().includes(q) ||
+        // The `skill:` namespace is not part of what the user searches.
+        (node.kind === 'skill' ? node.id.slice(node.id.indexOf(':') + 1) : node.id).toLowerCase().includes(q)
 }
 
 // ---- view helpers ------------------------------------------------------------------------------

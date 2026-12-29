@@ -114,6 +114,12 @@ declare module '@hermes/plugin-sdk' {
   export const KEYBINDS_AREA: string
 
   export const host: {
+    /** Gateway JSON-RPC. */
+    request?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
+    /** Typed capabilities bridge; absent on older builds. */
+    skills?: {
+      list: () => Promise<{ category: string; description: string; name: string; path?: string }[]>
+    }
     composer?: {
       insertText: (sessionId: null | string, text: string, options?: { mode?: 'block' | 'inline' | 'prefix' }) => Promise<boolean>
     }

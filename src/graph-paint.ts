@@ -8,7 +8,7 @@ import type { View } from './camera'
 import { type DrawnEdge, segmentInView } from './edges'
 import { isHiddenDir } from './hidden'
 import type { SimNode } from './layout'
-import { matchesSearch, radiusOf } from './model'
+import { type GraphEdge, matchesSearch, radiusOf } from './model'
 import type { LabelMode } from './prefs'
 import { type Geometry, type Region, regionChain } from './regions'
 
@@ -31,6 +31,10 @@ const EDGE_ALPHA = { across: 0.15, compartment: 0.5, top: 0.28 } as const
 const EDGE_ORDER = ['flat', 'across', 'top', 'compartment'] as const
 /** Non-incident edges keep this share of their strength while a note is focused. */
 const EDGE_RECEDE = 0.25
+/** Skill edges are few and must read against the vault's solid lines: each kind has its own dash pattern (screen px). */
+export const EDGE_DASH: Record<NonNullable<GraphEdge['kind']>, number[]> = { link: [8, 3, 1.5, 3], path: [1.5, 3], related: [6, 4] }
+const SKILL_EDGE_ALPHA = 0.7
+
 /** At most this many note labels are considered per paint. */
 const MAX_NOTE_LABELS = 400
 
@@ -253,7 +257,10 @@ export function paintEdges(ctx: CanvasRenderingContext2D, scene: Scene): void {
   const view = viewport(scene)
   const margin = 1 / k
   const incident: DrawnEdge<SimNode>[] = []
-  const groups = new Map<string, { alpha: number; color: string; edges: DrawnEdge<SimNode>[]; rank: number }>()
+  const groups = new Map<
+    string,
+    { alpha: number; color: string; edges: DrawnEdge<SimNode>[]; kind: GraphEdge['kind']; rank: number }
+  >()
 
   for (const edge of scene.edges) {
     if (!segmentInView(edge.source, edge.target, view, margin)) {
@@ -269,16 +276,17 @@ export function paintEdges(ctx: CanvasRenderingContext2D, scene: Scene): void {
     // Untiered (the local graph): every edge alike, neutral. Tiered: by class, tinted unless across folders.
     const hue = hueOf(edge.source.folder)
     const cls = tierEdges ? edge.class : 'flat'
-    const neutral = cls === 'across' || cls === 'flat'
-    const key = neutral ? cls : `${cls}:${hue}`
+    const neutral = !edge.kind && (cls === 'across' || cls === 'flat')
+    const key = edge.kind ? `${edge.kind}:${hue}` : neutral ? cls : `${cls}:${hue}`
     let group = groups.get(key)
 
     if (!group) {
       group = {
-        alpha: (cls === 'flat' ? 0.35 : EDGE_ALPHA[cls]) * (focus === null ? 1 : EDGE_RECEDE),
+        alpha: (edge.kind ? SKILL_EDGE_ALPHA : cls === 'flat' ? 0.35 : EDGE_ALPHA[cls]) * (focus === null ? 1 : EDGE_RECEDE),
         color: neutral ? muted : hsl(hue, 58),
         edges: [],
-        rank: EDGE_ORDER.indexOf(cls)
+        kind: edge.kind,
+        rank: edge.kind ? EDGE_ORDER.length : EDGE_ORDER.indexOf(cls)
       }
       groups.set(key, group)
     }
@@ -286,7 +294,11 @@ export function paintEdges(ctx: CanvasRenderingContext2D, scene: Scene): void {
     group.edges.push(edge)
   }
 
-  const stroke = (edges: readonly DrawnEdge<SimNode>[], color: string, alpha: number) => {
+  const stroke = (edges: readonly DrawnEdge<SimNode>[], color: string, alpha: number, kind?: GraphEdge['kind']) => {
+    if (kind) {
+      ctx.setLineDash(EDGE_DASH[kind].map(px => px / k))
+    }
+
     ctx.globalAlpha = alpha
     ctx.strokeStyle = color
     ctx.beginPath()
@@ -297,14 +309,25 @@ export function paintEdges(ctx: CanvasRenderingContext2D, scene: Scene): void {
     }
 
     ctx.stroke()
+
+    if (kind) {
+      ctx.setLineDash([])
+    }
   }
 
   // Faintest class first, so the local structure is never painted over.
   for (const group of [...groups.values()].sort((p, q) => p.rank - q.rank)) {
-    stroke(group.edges, group.color, group.alpha)
+    stroke(group.edges, group.color, group.alpha, group.kind)
   }
 
-  stroke(incident, accent, 0.9)
+  // The focused node's edges in the accent colour, still dashed by kind.
+  for (const kind of [undefined, 'related', 'link', 'path'] as const) {
+    const edges = incident.filter(edge => edge.kind === kind)
+
+    if (edges.length) {
+      stroke(edges, accent, 0.9, kind)
+    }
+  }
 }
 
 /** Note discs with their markers: recently touched (dashed halo), open or selected (ring), pinned (tick). */
@@ -322,7 +345,19 @@ export function paintNodes(ctx: CanvasRenderingContext2D, scene: Scene): void {
     ctx.globalAlpha = dim ? 0.16 : 1
     ctx.fillStyle = hsl(hueOf(node.folder), 58)
     ctx.beginPath()
-    ctx.arc(node.x, node.y, r, 0, Math.PI * 2)
+    if (node.kind === 'skill') {
+      // A diamond of about the disc's area, so degree reads the same for both kinds.
+      const d = r * 1.25
+
+      ctx.moveTo(node.x, node.y - d)
+      ctx.lineTo(node.x + d, node.y)
+      ctx.lineTo(node.x, node.y + d)
+      ctx.lineTo(node.x - d, node.y)
+      ctx.closePath()
+    } else {
+      ctx.arc(node.x, node.y, r, 0, Math.PI * 2)
+    }
+
     ctx.fill()
 
     if (touchedAt !== undefined && now - touchedAt < TOUCHED_MS) {

@@ -242,7 +242,8 @@ export function buildGeometry(radii: ReadonlyMap<string, number>): Geometry {
       depth,
       dirs: packed.dirs,
       id,
-      label: abbreviate(parent ? id.slice(parent.id === '' ? 0 : parent.id.length + 1) : id),
+      // A skill category is a folder named `skill:<category>`; its region reads as the category.
+      label: abbreviate((parent ? id.slice(parent.id === '' ? 0 : parent.id.length + 1) : id).replace(/^skill:/, '')),
       parent: parent?.id ?? null,
       r: packed.r,
       top: segments(first)[0] ?? '',

@@ -25,6 +25,7 @@ import { en, PLUGIN_ID } from './i18n'
 import { noteTitle, parseLinkTarget } from './model'
 import { PrefsStore } from './prefs'
 import { VaultSettings } from './settings'
+import { type SkillCatalog, SkillStore } from './skill-store'
 import { VaultStore } from './store'
 import { installStyles } from './styles'
 import { VaultWorkspace } from './workspace'
@@ -53,6 +54,13 @@ const plugin: HermesPlugin = {
     const copyText = async (text: string): Promise<boolean> => (await ctx.os?.writeClipboard(text)) ?? false
 
     const prefs = new PrefsStore(ctx.storage)
+
+    // The skills Hermes itself has, read-only. Absent on builds without these SDK doors.
+    const catalog: null | SkillCatalog =
+      host.skills && host.request
+        ? { detail: id => host.request!('learning.detail', { id }), list: () => host.skills!.list() }
+        : null
+    const skills = new SkillStore(fs, prefs, catalog)
     let store: null | VaultStore = null
     let close: (() => void) | null = null
 
@@ -76,7 +84,7 @@ const plugin: HermesPlugin = {
 
           close = null
         },
-        render: () => <VaultWorkspace copyText={copyText} fs={fs} prefs={prefs} store={current} />,
+        render: () => <VaultWorkspace copyText={copyText} fs={fs} prefs={prefs} skills={skills} store={current} />,
         title: ctx.i18n.t('vault.title')
       })
 

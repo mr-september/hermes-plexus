@@ -22,6 +22,7 @@ Your markdown vault as a constellation, inside [Hermes Desktop](https://hermes-a
 - **Nested folders.** Switch the layout to **Nested** and every folder becomes a region inside its parent, with its notes inside it. Click a folder's name to zoom in, press Escape to zoom out, and press **H** to hide a folder you do not want in the picture.
 - **File tree.** Create, rename, move, and trash notes. Renaming or moving a note updates the links that point to it. Right-click a note or folder to **copy its vault-relative path** (or an `obsidian://` link for a note). A new note's name may include a folder path (`Ideas/Spark`) when that folder already exists.
 - **Editor.** Markdown with autosave, `[[` completion, Ctrl/⌘-click to follow a link, an Edit/Preview toggle, and a backlinks list. Drag the divider to give the graph or the editor the whole tab.
+- **Skills.** Show your Hermes skills as graph nodes, alone or linked to your notes. See [Skills](#skills).
 - **Wikilinks.** `[[Note]]`, `[[Note#Heading]]` and `[[Note#^block]]` jump to the right place; Preview shows images and embedded notes.
 - **Safe saves.** If a note changes on disk while you have unsaved edits, Plexus asks whether to reload or overwrite instead of silently choosing.
 - **Remembers where you were.** Open tabs, expanded folders, pinned notes, and the graph layout are kept per vault, and you can switch between vaults.
@@ -69,6 +70,46 @@ Your markdown vault as a constellation, inside [Hermes Desktop](https://hermes-a
 
 The screenshots come from fictional demo vaults (a made-up tide-pool research project and generated ones), rendered by a small harness that runs the real plugin outside Hermes. Treat them as representative rather than literal captures.
 
+## Skills
+
+The **Notes / Skills / Both** switch above the graph chooses what is drawn. **Notes** is the default and the vault graph as before; no skill is read until you pick another view. **Skills** shows skills and their `related_skills` links. **Both** adds your notes and the links from skills into them. The filter box covers skill names and categories, and `#tag` matches skill tags.
+
+### Frontmatter
+
+Plexus reads these from each `SKILL.md`. Malformed YAML falls back to `key: value` lines.
+
+| Field | Also read from | Form |
+| --- | --- | --- |
+| `name` | | string; the folder name if absent |
+| `description` | | string |
+| `tags` | `metadata.hermes.tags` | list or comma-separated string |
+| `related_skills` | `metadata.hermes.related_skills` | list or comma-separated string |
+
+A non-empty top-level value wins over the nested one. Skill tags come from frontmatter only, not inline `#tags`.
+
+The schema is upstream Hermes's: `agent/learning_graph.py` treats declared `related_skills` as the canonical structural relation between skills, and Plexus adopts the same schema.
+
+### Edges
+
+| Edge | Line | Derived from |
+| --- | --- | --- |
+| note to note | solid | `[[wikilinks]]` in notes |
+| skill to skill | dashed | `related_skills`, undirected, de-duplicated, self-links dropped; both skills must exist |
+| skill to note | dash-dot | `[[wikilinks]]` in the `SKILL.md` body (code excluded), resolved like vault wikilinks |
+| skill to note | dotted | an absolute Windows path in the body through a folder named like your vault, ending `.md`, such as `C:\Users\me\MyVault\Projects\Plan.md` |
+
+A skill and a note get at most one edge; a wikilink wins over a path. A reference that matches nothing draws no edge and no placeholder node: it is counted as *unresolved* under the graph, and hovering or clicking the skill lists it.
+
+### Legend
+
+Notes are circles coloured by top-level folder. Skills are diamonds coloured by category, from a fixed 12-colour palette (colours repeat beyond 12 categories). Node size grows with the links drawn in the current view. Unlinked skills are shown by default, with their own setting for the unlinked-nodes button in the Skills view. Node positions are remembered for the Notes view only.
+
+### Where skills come from
+
+By default, the skills Hermes itself reports for the active profile (normally `%LOCALAPPDATA%\hermes\skills` plus any `skills.external_dirs`; set `HERMES_HOME` to move it). Plexus reads them through the app's skills API, because Hermes does not let a plugin open a folder inside its own home. Skills that do not apply to your platform are not listed. The first load takes around ten seconds for a couple of hundred skills; use the reload button after editing a skill or switching profile.
+
+To read a different skills folder, choose it under **Settings → Plugins → Vault → Skills folder**. It must be outside the Hermes home, laid out as `<category>/<skill>/SKILL.md`. `.archive`, other dot folders and `node_modules` are skipped. Plexus only reads it.
+
 ## Install
 
 Install **Plexus** from Hermes Desktop's plugin marketplace (**Settings → Plugins**). Then open it from the small **Vault** button at the bottom-right of the Hermes window (in the status bar, easy to miss), the command palette (**Open Vault**), or **Ctrl/⌘+Shift+G**, and choose the folder that holds your notes. Plexus settings are under **Settings → Plugins → Plexus**.
@@ -87,7 +128,7 @@ A note that does not exist is reported, never created.
 
 ## Privacy
 
-Plexus only reads and writes inside the vault folder you choose, which Hermes lists (and lets you revoke) under its folder-access settings. Deleting moves a note to the system trash. Settings, open tabs, and graph layout are stored by Hermes on your machine. Nothing is sent anywhere; the one opt-in exception is images that a note links from the web, which stay as placeholders until you click **Load remote images** (that tells the image's host your IP address). Folders starting with a dot (`.obsidian`, `.git`) and `archive`/`_archived` are skipped by default.
+Plexus only writes inside the vault folder you choose, which Hermes lists (and lets you revoke) under its folder-access settings. It reads that folder, a skills folder if you choose one, and, once you open the Skills or Both view, your installed skills' `SKILL.md` text through Hermes's own API. Deleting moves a note to the system trash. Settings, open tabs, and graph layout are stored by Hermes on your machine. Nothing is sent anywhere; the one opt-in exception is images that a note links from the web, which stay as placeholders until you click **Load remote images** (that tells the image's host your IP address). Folders starting with a dot (`.obsidian`, `.git`) and `archive`/`_archived` are skipped by default.
 
 ## Known limits
 
@@ -125,4 +166,4 @@ Stars, bug reports, and ideas for the graph help just as much.
 
 ## License and credits
 
-The code is [MIT](LICENSE) licensed. The built bundle includes [CodeMirror 6](https://codemirror.net/) (MIT) and [d3-force](https://github.com/d3/d3-force) and [d3-hierarchy](https://github.com/d3/d3-hierarchy) (ISC); `@vscode/codicons` and `marked` are used only by the screenshot harness. "Obsidian" is a trademark of its owners; this project is not affiliated with or endorsed by them. Every person and result in the demo vault is fictional.
+The code is [MIT](LICENSE) licensed. The built bundle includes [CodeMirror 6](https://codemirror.net/) (MIT), [d3-force](https://github.com/d3/d3-force) and [d3-hierarchy](https://github.com/d3/d3-hierarchy) (ISC), and [js-yaml](https://github.com/nodeca/js-yaml) (MIT); `@vscode/codicons` and `marked` are used only by the screenshot harness. "Obsidian" is a trademark of its owners; this project is not affiliated with or endorsed by them. Every person and result in the demo vault is fictional.
