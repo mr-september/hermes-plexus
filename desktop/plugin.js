@@ -565,6 +565,7 @@ var en = {
     keySkillLink: "skill wikilink",
     keyWikilink: "note wikilink",
     skillStats: (skills, notes, links, unresolved) => `${skills} skills \xB7 ${notes} notes \xB7 ${links} links \xB7 ${unresolved} unresolved`,
+    sharedNames: (count) => ` \xB7 ${count} shared name(s)`,
     view: "Graph contents",
     viewBoth: "Both",
     viewNotes: "Notes",
@@ -620,6 +621,9 @@ var en = {
     vault: "Vault folder"
   },
   skills: {
+    ambiguousRelated: (names) => `Related names shared by several skills (linked to the first by id): ${names}`,
+    collisions: (count, ids) => `${count} skill(s) are not shown because they cannot be told apart from another skill: ${ids}`,
+    sharedName: (others) => `Same name as: ${others}`,
     danglingRelated: (names) => `Related skills not found: ${names}`,
     error: (message) => `Could not load skills: ${message}`,
     failed: (count) => `${count} skill(s) could not be read and are not shown.`,
@@ -3697,6 +3701,7 @@ function extractMdPaths(text) {
   }
   return [...new Set(found)];
 }
+var skillId = (category, name2) => `${SKILL_PREFIX}${category}/${name2.replace(/%/g, "%25").replace(/\//g, "%2F")}`;
 function parseSkill(doc2) {
   const { body, fields } = parseSkillFrontmatter(doc2.text);
   const name2 = scalar(fields.name) || doc2.dir;
@@ -3704,13 +3709,27 @@ function parseSkill(doc2) {
   return {
     category,
     description: scalar(fields.description),
-    id: `${SKILL_PREFIX}${category}/${name2}`,
+    id: skillId(category, name2),
     links: extractWikilinks(body),
     name: name2,
     paths: extractMdPaths(body),
     related: stringList(field(fields, "related_skills")),
     tags: [...new Set(stringList(field(fields, "tags")).map((tag) => tag.replace(/^#/, "").toLowerCase()))]
   };
+}
+function skillCollisions(docs) {
+  const texts = /* @__PURE__ */ new Map();
+  const collisions = /* @__PURE__ */ new Set();
+  for (const doc2 of docs) {
+    const { id } = parseSkill(doc2);
+    const first = texts.get(id);
+    if (first === void 0) {
+      texts.set(id, doc2.text);
+    } else if (first !== doc2.text) {
+      collisions.add(id);
+    }
+  }
+  return [...collisions];
 }
 function indexSkills(docs) {
   const byId = /* @__PURE__ */ new Map();
@@ -3721,6 +3740,13 @@ function indexSkills(docs) {
     }
   }
   return [...byId.values()].sort((a3, b) => a3.id.localeCompare(b.id));
+}
+function sharedNames(skills) {
+  const byName = /* @__PURE__ */ new Map();
+  for (const skill of skills) {
+    byName.set(skill.name, [...byName.get(skill.name) ?? [], skill.id]);
+  }
+  return new Map([...byName].filter(([, ids]) => ids.length > 1));
 }
 var pairKey = (a3, b) => a3 < b ? `${a3}\0${b}` : `${b}\0${a3}`;
 function relatedEdges(skills) {
@@ -3807,13 +3833,16 @@ function buildViewGraph(vault, skills, mode, vaultRoot) {
     degree.set(source, (degree.get(source) ?? 0) + 1);
     degree.set(target, (degree.get(target) ?? 0) + 1);
   }
+  const shared = sharedNames(skills);
   const skillNodes = skills.map((skill, index2) => ({
+    ambiguousRelated: [...new Set(skill.related)].filter((name2) => name2 !== skill.name && shared.has(name2)),
     degree: degree.get(skill.id) ?? 0,
     description: skill.description,
     dir: `${SKILL_PREFIX}${skill.category}`,
     folder: `${SKILL_PREFIX}${skill.category}`,
     id: skill.id,
     kind: "skill",
+    sharedWith: (shared.get(skill.name) ?? []).filter((id) => id !== skill.id).map((id) => id.slice(SKILL_PREFIX.length)),
     tags: skill.tags,
     title: skill.name,
     unresolved: {
@@ -3850,30 +3879,60 @@ async function mapLimit(items, limit, stale, fn) {
   );
   return out;
 }
-var collect = (found) => {
-  const docs = found.filter((doc2) => doc2 !== null);
-  return { docs, failed: found.length - docs.length };
-};
+var NAME_LENGTH = 64;
+function isListed(doc2, row, id) {
+  if (row.name.includes("/") && id === row.name && normalizeSlashes(row.path ?? "").endsWith(`/${row.name}`)) {
+    return true;
+  }
+  return parseSkill(doc2).name.slice(0, NAME_LENGTH) === row.name.trim().slice(0, NAME_LENGTH);
+}
 async function loadFromHermes(catalog, stale = never) {
   const rows = (await catalog.list()).filter((row) => !isExcludedSkillPath(row.path ?? ""));
   const found = await mapLimit(rows, BACKEND_CONCURRENCY, stale, async (row) => {
     const parts = (row.path ?? "").split(/[\\/]+/).filter(Boolean);
     const dir = parts[parts.length - 1] ?? row.name;
-    for (const id of parts.length > 1 ? [parts.slice(-2).join("/"), row.name] : [row.name]) {
+    const qualified = parts.length > 1 ? parts.slice(-2).join("/") : row.name;
+    const ids = row.name.includes("/") ? [row.name, qualified] : [qualified, row.name];
+    let mismatch = null;
+    for (const id of new Set(ids)) {
       if (stale() || id.startsWith(MEMORY_PREFIX)) {
         continue;
       }
       try {
         const res = await catalog.detail(id);
-        if (res.ok && (res.kind ?? "skill") === "skill" && typeof res.content === "string") {
-          return { category: row.category ?? "", dir, text: res.content };
+        if (res.ok && (res.kind ?? "skill") === "skill" && (res.id ?? id) === id && typeof res.content === "string") {
+          const doc2 = { category: row.category ?? "", dir, text: res.content };
+          if (isListed(doc2, row, id)) {
+            return { doc: doc2, id, row };
+          }
+          mismatch = id;
         }
       } catch {
       }
     }
-    return null;
+    return { doc: null, id: mismatch, row };
   });
-  return collect(found);
+  const docs = [];
+  const collisions = [];
+  const taken = /* @__PURE__ */ new Map();
+  let failed = 0;
+  for (const item of found) {
+    if (!item) {
+      failed++;
+      continue;
+    }
+    const { doc: doc2, id, row } = item;
+    const key = row.path || row.name;
+    if (doc2 && (taken.get(id) ?? key) === key) {
+      taken.set(id, key);
+      docs.push(doc2);
+    } else if (id !== null) {
+      collisions.push(id);
+    } else {
+      failed++;
+    }
+  }
+  return { collisions, docs, failed };
 }
 async function loadFromFolder(fs, root, stale = never) {
   const scan = await scanVault(fs, root, EXCLUDED_SKILL_DIRS);
@@ -3891,9 +3950,10 @@ async function loadFromFolder(fs, root, stale = never) {
       return res.ok ? { category: parts.length >= 3 ? parts[0] : "", dir: parts[parts.length - 2] ?? rootName, text: res.text } : null;
     }
   );
-  return collect(found);
+  const docs = found.filter((doc2) => doc2 !== null);
+  return { collisions: [], docs, failed: found.length - docs.length };
 }
-var IDLE = { failed: 0, skills: [], status: "idle" };
+var IDLE = { collisions: [], failed: 0, skills: [], status: "idle" };
 var SkillStore = class {
   constructor(fs, prefs, catalog) {
     this.fs = fs;
@@ -3941,14 +4001,19 @@ var SkillStore = class {
     const token = ++this.token;
     const stale = () => token !== this.token;
     this.loadedRoot = root;
-    this.patch({ failed: 0, skills: kept, status: "loading" });
+    this.patch({ collisions: [], failed: 0, skills: kept, status: "loading" });
     try {
       if (!root && !this.catalog) {
         throw new Error(SKILLS_UNAVAILABLE);
       }
-      const { docs, failed } = root ? await loadFromFolder(this.fs, root, stale) : await loadFromHermes(this.catalog, stale);
+      const { collisions, docs, failed } = root ? await loadFromFolder(this.fs, root, stale) : await loadFromHermes(this.catalog, stale);
       if (!stale()) {
-        this.patch({ failed, skills: indexSkills(docs), status: "ready" });
+        this.patch({
+          collisions: [.../* @__PURE__ */ new Set([...collisions, ...skillCollisions(docs)])],
+          failed,
+          skills: indexSkills(docs),
+          status: "ready"
+        });
       }
     } catch (error) {
       if (!stale()) {
@@ -3956,7 +4021,8 @@ var SkillStore = class {
         if (!root) {
           this.loadedRoot = null;
         }
-        this.patch({ error: message === NO_ACCESS ? NO_ACCESS : message, failed: 0, skills: root ? kept : [], status: "error" });
+        const code2 = message === NO_ACCESS ? NO_ACCESS : message;
+        this.patch({ collisions: [], error: code2, failed: 0, skills: root ? kept : [], status: "error" });
       }
     }
   }
@@ -7064,6 +7130,8 @@ function skillSummary(node, t2) {
   return [
     `${node.title} (${node.folder.slice(SKILL_PREFIX.length)})`,
     node.description,
+    node.sharedWith?.length ? t2("skills.sharedName", node.sharedWith.join(", ")) : "",
+    node.ambiguousRelated?.length ? t2("skills.ambiguousRelated", node.ambiguousRelated.join(", ")) : "",
     related.length ? t2("skills.danglingRelated", related.join(", ")) : "",
     links.length ? t2("skills.unresolvedLinks", links.join(", ")) : "",
     paths.length ? t2("skills.unresolvedPaths", paths.join(", ")) : ""
@@ -7551,6 +7619,7 @@ function GraphView(props) {
     (sum, node) => sum + (node.unresolved ? node.unresolved.links.length + node.unresolved.paths.length + node.unresolved.related.length : 0),
     0
   );
+  const sharedCount = new Set(graph.nodes.filter((node) => node.sharedWith?.length).map((node) => node.title)).size;
   const onKeyDown = (event) => {
     if (event.key === "Escape") {
       const region = currentRef.current === null ? void 0 : geometryRef.current.regions.get(currentRef.current);
@@ -7700,7 +7769,7 @@ function GraphView(props) {
         " ",
         t2("graph.fit")
       ] }) }),
-      /* @__PURE__ */ jsx4("span", { children: hasSkills ? t2("graph.skillStats", skillCount, graph.nodes.length - skillCount, graph.edges.length, unresolvedCount) : t2("graph.stats", graph.nodes.length, graph.edges.length) })
+      /* @__PURE__ */ jsx4("span", { children: hasSkills ? t2("graph.skillStats", skillCount, graph.nodes.length - skillCount, graph.edges.length, unresolvedCount) + (sharedCount ? t2("graph.sharedNames", sharedCount) : "") : t2("graph.stats", graph.nodes.length, graph.edges.length) })
     ] })
   ] });
 }
@@ -26594,7 +26663,7 @@ var LAYOUTS = [
 ];
 var VIEWS = ["notes", "skills", "both"];
 var VIEW_LABELS = { both: "graph.viewBoth", notes: "graph.viewNotes", skills: "graph.viewSkills" };
-var NO_SKILLS = { failed: 0, skills: [], status: "idle", error: void 0 };
+var NO_SKILLS = { collisions: [], error: void 0, failed: 0, skills: [], status: "idle" };
 var noSubscription = () => () => void 0;
 var noSkills = () => NO_SKILLS;
 var LABEL_NEXT = { always: "never", auto: "always", never: "auto" };
@@ -26741,7 +26810,13 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
   const failed = state.status.error;
   const skillsBusy = view !== "notes" && (skillState.status === "loading" || skillState.status === "idle");
   const noNotes = !failed && !state.status.loading && !skillsBusy && (view === "notes" ? notes.length === 0 : viewGraph.nodes.length === 0);
-  const skillProblem = view === "notes" ? null : skillState.status === "error" ? skillState.error === NO_ACCESS ? t2("skills.noAccess") : skillState.error === "unavailable" ? t2("skills.unavailable") : t2("skills.error", skillState.error) : skillState.failed > 0 ? t2("skills.failed", skillState.failed) : null;
+  const skillProblems = view === "notes" ? [] : skillState.status === "error" ? [
+    skillState.error === NO_ACCESS ? t2("skills.noAccess") : skillState.error === "unavailable" ? t2("skills.unavailable") : t2("skills.error", skillState.error)
+  ] : [
+    skillState.failed > 0 ? t2("skills.failed", skillState.failed) : "",
+    skillState.collisions.length ? t2("skills.collisions", skillState.collisions.length, skillState.collisions.join(", ")) : ""
+  ].filter(Boolean);
+  const skillProblem = skillProblems.join(" ");
   return /* @__PURE__ */ jsxs7("div", { className: "vc-root", children: [
     /* @__PURE__ */ jsx8("div", { className: "vc-tree-col", style: { width: prefs.treeOpen ? "15rem" : "1.75rem" }, children: prefs.treeOpen ? /* @__PURE__ */ jsx8(
       FileTree,

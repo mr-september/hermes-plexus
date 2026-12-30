@@ -13,6 +13,8 @@ export interface VaultNote {
 }
 
 export interface GraphNode {
+  /** Skills only: declared related names that more than one skill carries. */
+  ambiguousRelated?: string[]
   degree: number
   /** Skills only: the frontmatter description. */
   description?: string
@@ -23,6 +25,8 @@ export interface GraphNode {
   id: string
   /** Absent for vault notes. */
   kind?: 'skill'
+  /** Skills only: other skills (`category/name`) declaring the same name. */
+  sharedWith?: string[]
   tags: string[]
   title: string
   /** Skills only: references that match nothing, so they draw no edge. */

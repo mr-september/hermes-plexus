@@ -167,6 +167,13 @@ export function extractMdPaths(text: string): string[] {
   return [...new Set(found)]
 }
 
+/**
+ * A name may contain `/`, which would collapse category `a` + name `b/c` onto category `a/b` + name `c`. It is
+ * escaped, so the last `/` of an id always ends the category and two different pairs never share an id.
+ */
+export const skillId = (category: string, name: string): string =>
+  `${SKILL_PREFIX}${category}/${name.replace(/%/g, '%25').replace(/\//g, '%2F')}`
+
 export function parseSkill(doc: SkillDoc): SkillIndex {
   const { body, fields } = parseSkillFrontmatter(doc.text)
   const name = scalar(fields.name) || doc.dir
@@ -175,13 +182,32 @@ export function parseSkill(doc: SkillDoc): SkillIndex {
   return {
     category,
     description: scalar(fields.description),
-    id: `${SKILL_PREFIX}${category}/${name}`,
+    id: skillId(category, name),
     links: extractWikilinks(body),
     name,
     paths: extractMdPaths(body),
     related: stringList(field(fields, 'related_skills')),
     tags: [...new Set(stringList(field(fields, 'tags')).map(tag => tag.replace(/^#/, '').toLowerCase()))]
   }
+}
+
+/** Ids that two documents with different text collapse onto; `indexSkills` keeps only the first of each. */
+export function skillCollisions(docs: readonly SkillDoc[]): string[] {
+  const texts = new Map<string, string>()
+  const collisions = new Set<string>()
+
+  for (const doc of docs) {
+    const { id } = parseSkill(doc)
+    const first = texts.get(id)
+
+    if (first === undefined) {
+      texts.set(id, doc.text)
+    } else if (first !== doc.text) {
+      collisions.add(id)
+    }
+  }
+
+  return [...collisions]
 }
 
 /** Parse every document; the first of two with the same id wins. Sorted by id, so the graph is stable. */
@@ -197,6 +223,17 @@ export function indexSkills(docs: readonly SkillDoc[]): SkillIndex[] {
   }
 
   return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id))
+}
+
+/** Name → the skills declaring it, for names more than one skill declares. A bare reference picks the first by id. */
+export function sharedNames(skills: readonly SkillIndex[]): Map<string, string[]> {
+  const byName = new Map<string, string[]>()
+
+  for (const skill of skills) {
+    byName.set(skill.name, [...(byName.get(skill.name) ?? []), skill.id])
+  }
+
+  return new Map([...byName].filter(([, ids]) => ids.length > 1))
 }
 
 const pairKey = (a: string, b: string): string => (a < b ? `${a}\0${b}` : `${b}\0${a}`)
@@ -343,13 +380,17 @@ export function buildViewGraph(
     degree.set(target, (degree.get(target) ?? 0) + 1)
   }
 
+  const shared = sharedNames(skills)
+
   const skillNodes: GraphNode[] = skills.map((skill, index) => ({
+    ambiguousRelated: [...new Set(skill.related)].filter(name => name !== skill.name && shared.has(name)),
     degree: degree.get(skill.id) ?? 0,
     description: skill.description,
     dir: `${SKILL_PREFIX}${skill.category}`,
     folder: `${SKILL_PREFIX}${skill.category}`,
     id: skill.id,
     kind: 'skill',
+    sharedWith: (shared.get(skill.name) ?? []).filter(id => id !== skill.id).map(id => id.slice(SKILL_PREFIX.length)),
     tags: skill.tags,
     title: skill.name,
     unresolved: {

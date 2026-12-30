@@ -79,6 +79,8 @@ export function skillSummary(node: GraphNode, t: (key: string, ...args: unknown[
   return [
     `${node.title} (${node.folder.slice(SKILL_PREFIX.length)})`,
     node.description,
+    node.sharedWith?.length ? t('skills.sharedName', node.sharedWith.join(', ')) : '',
+    node.ambiguousRelated?.length ? t('skills.ambiguousRelated', node.ambiguousRelated.join(', ')) : '',
     related.length ? t('skills.danglingRelated', related.join(', ')) : '',
     links.length ? t('skills.unresolvedLinks', links.join(', ')) : '',
     paths.length ? t('skills.unresolvedPaths', paths.join(', ')) : ''
@@ -785,6 +787,8 @@ export function GraphView(props: GraphViewProps) {
     0
   )
 
+  const sharedCount = new Set(graph.nodes.filter(node => node.sharedWith?.length).map(node => node.title)).size
+
   // Keyboard: arrows hop to the linked note nearest that direction, Enter opens, P pins, Escape goes up a folder.
   const onKeyDown = (event: React.KeyboardEvent<HTMLCanvasElement>) => {
     if (event.key === 'Escape') {
@@ -951,7 +955,8 @@ export function GraphView(props: GraphViewProps) {
         </button>
         <span>
           {hasSkills
-            ? t('graph.skillStats', skillCount, graph.nodes.length - skillCount, graph.edges.length, unresolvedCount)
+            ? t('graph.skillStats', skillCount, graph.nodes.length - skillCount, graph.edges.length, unresolvedCount) +
+              (sharedCount ? t('graph.sharedNames', sharedCount) : '')
             : t('graph.stats', graph.nodes.length, graph.edges.length)}
         </span>
       </div>

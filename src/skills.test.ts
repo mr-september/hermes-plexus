@@ -151,6 +151,27 @@ describe('relatedEdges', () => {
     expect([...dangling]).toEqual([['skill:research/a', ['ghost']]])
   })
 
+  it('keeps a slash in a name from colliding with a nested category', () => {
+    const ids = indexSkills([
+      { category: 'a', dir: 'x', text: md('name: b/c') },
+      { category: 'a/b', dir: 'y', text: md('name: c') }
+    ]).map(skill => skill.id)
+
+    expect(new Set(ids).size).toBe(2)
+    expect(ids).toContain('skill:a/b%2Fc')
+  })
+
+  it('marks skills that share a name, and references to such a name', () => {
+    const skills = indexSkills([doc('a', '', '', 'Z'), doc('a', '', '', 'A'), doc('b', 'related_skills: [a]')])
+    const graph = buildViewGraph(vault, skills, 'skills', ROOT)
+    const byId = new Map(graph.nodes.map(node => [node.id, node]))
+
+    expect(byId.get('skill:Z/a')!.sharedWith).toEqual(['A/a'])
+    expect(byId.get('skill:research/b')!.ambiguousRelated).toEqual(['a'])
+    // Deterministic whatever order the source listed them in: the first by id.
+    expect(graph.edges).toEqual([{ kind: 'related', source: 'skill:research/b', target: 'skill:A/a' }])
+  })
+
   it('resolves a shared name to the first skill, and keeps one node per id', () => {
     const skills = indexSkills([doc('a', '', '', 'x'), doc('a', '', '', 'y'), doc('a', '', '', 'x'), doc('b', 'related_skills: [a]')])
 

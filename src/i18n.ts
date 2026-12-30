@@ -42,6 +42,7 @@ export const en = {
     keyWikilink: 'note wikilink',
     skillStats: (skills: number, notes: number, links: number, unresolved: number) =>
       `${skills} skills · ${notes} notes · ${links} links · ${unresolved} unresolved`,
+    sharedNames: (count: number) => ` · ${count} shared name(s)`,
     view: 'Graph contents',
     viewBoth: 'Both',
     viewNotes: 'Notes',
@@ -98,6 +99,10 @@ export const en = {
     vault: 'Vault folder'
   },
   skills: {
+    ambiguousRelated: (names: string) => `Related names shared by several skills (linked to the first by id): ${names}`,
+    collisions: (count: number, ids: string) =>
+      `${count} skill(s) are not shown because they cannot be told apart from another skill: ${ids}`,
+    sharedName: (others: string) => `Same name as: ${others}`,
     danglingRelated: (names: string) => `Related skills not found: ${names}`,
     error: (message: string) => `Could not load skills: ${message}`,
     failed: (count: number) => `${count} skill(s) could not be read and are not shown.`,

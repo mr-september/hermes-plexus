@@ -39,7 +39,7 @@ const LAYOUTS: { label: string; mode: ClusterMode; title: string }[] = [
 
 const VIEWS: GraphViewMode[] = ['notes', 'skills', 'both']
 const VIEW_LABELS: Record<GraphViewMode, string> = { both: 'graph.viewBoth', notes: 'graph.viewNotes', skills: 'graph.viewSkills' }
-const NO_SKILLS = { failed: 0, skills: [], status: 'idle' as const, error: undefined }
+const NO_SKILLS = { collisions: [], error: undefined, failed: 0, skills: [], status: 'idle' as const }
 const noSubscription = () => () => undefined
 const noSkills = () => NO_SKILLS
 
@@ -258,18 +258,24 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
   const skillsBusy = view !== 'notes' && (skillState.status === 'loading' || skillState.status === 'idle')
   const noNotes = !failed && !state.status.loading && !skillsBusy && (view === 'notes' ? notes.length === 0 : viewGraph.nodes.length === 0)
 
-  const skillProblem =
+  const skillProblems =
     view === 'notes'
-      ? null
+      ? []
       : skillState.status === 'error'
-        ? skillState.error === NO_ACCESS
-          ? t('skills.noAccess')
-          : skillState.error === 'unavailable'
-            ? t('skills.unavailable')
-            : t('skills.error', skillState.error)
-        : skillState.failed > 0
-          ? t('skills.failed', skillState.failed)
-          : null
+        ? [
+            skillState.error === NO_ACCESS
+              ? t('skills.noAccess')
+              : skillState.error === 'unavailable'
+                ? t('skills.unavailable')
+                : t('skills.error', skillState.error)
+          ]
+        : [
+            skillState.failed > 0 ? t('skills.failed', skillState.failed) : '',
+            skillState.collisions.length
+              ? t('skills.collisions', skillState.collisions.length, skillState.collisions.join(', '))
+              : ''
+          ].filter(Boolean)
+  const skillProblem = skillProblems.join(' ')
 
   return (
     <div className="vc-root">

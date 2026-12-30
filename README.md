@@ -85,6 +85,8 @@ Plexus reads these from each `SKILL.md`. Malformed YAML falls back to `key: valu
 | `tags` | `metadata.hermes.tags` | list or comma-separated string |
 | `related_skills` | `metadata.hermes.related_skills` | list or comma-separated string |
 
+A skill is identified by its category (the top folder) and name. Plexus differs from upstream's own learning graph when two skills share a name: upstream keeps only the first it happens to discover, and reads a frontmatter `category` before the folder. Plexus shows both, sends a bare `related_skills` name to the first by `category/name`, and says so under the graph and on hover. A skill that cannot be told apart from another (two answer to one lookup, or two files collapse onto one id) is reported above the graph.
+
 A non-empty top-level value wins over the nested one. Skill tags come from frontmatter only, not inline `#tags`.
 
 The schema is upstream Hermes's: `agent/learning_graph.py` treats declared `related_skills` as the canonical structural relation between skills, and Plexus adopts the same schema.

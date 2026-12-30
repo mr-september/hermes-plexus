@@ -41,15 +41,72 @@ describe('loadFromHermes', () => {
       list: async () => rows
     })
 
-    expect(await loadFromHermes(answering('memory'))).toEqual({ docs: [], failed: 1 })
+    expect(await loadFromHermes(answering('memory'))).toEqual({ collisions: [], docs: [], failed: 1 })
     expect((await loadFromHermes(answering('skill'))).docs).toHaveLength(1)
   })
 
   it('never requests a memory id', async () => {
     const catalog = catalogOf({}, [{ category: '', name: 'memory:user:0', path: '' }])
 
-    expect(await loadFromHermes(catalog)).toEqual({ docs: [], failed: 1 })
+    expect(await loadFromHermes(catalog)).toEqual({ collisions: [], docs: [], failed: 1 })
     expect(catalog.detail).not.toHaveBeenCalled()
+  })
+})
+
+describe('source identity', () => {
+  const rows = [
+    { category: 'research', name: 'local', path: 'C:\\h\\skills\\research\\a' },
+    { category: 'research', name: 'mounted', path: 'D:\\ext\\research\\a' }
+  ]
+
+  it('does not take another skill\'s document for an external one with the same qualified path', async () => {
+    const catalog = catalogOf({ 'research/a': skill('local') }, rows)
+    const { collisions, docs, failed } = await loadFromHermes(catalog)
+
+    expect(docs.map(doc => doc.text)).toEqual([skill('local')])
+    expect(collisions).toEqual(['research/a'])
+    expect(failed).toBe(0)
+    expect(catalog.detail).toHaveBeenCalledWith('mounted')
+  })
+
+  it('takes the external one by its name when the qualified path answers with the local one', async () => {
+    const catalog = catalogOf({ 'research/a': skill('local'), mounted: skill('mounted') }, rows)
+
+    expect((await loadFromHermes(catalog)).docs.map(doc => doc.text)).toEqual([skill('local'), skill('mounted')])
+  })
+
+  it('reports two listed skills that one lookup answers, keeping the first listed', async () => {
+    const same = rows.map(row => ({ ...row, name: 'a' }))
+    const { collisions, docs } = await loadFromHermes(catalogOf({ 'research/a': skill('a') }, same))
+
+    expect(docs).toHaveLength(1)
+    expect(collisions).toEqual(['research/a'])
+  })
+
+  it('rejects a response that says it is for another id', async () => {
+    const catalog: SkillCatalog = {
+      detail: async () => ({ content: skill('a'), id: 'other', ok: true }),
+      list: async () => [{ category: 'r', name: 'a', path: '/h/r/a' }]
+    }
+
+    expect(await loadFromHermes(catalog)).toMatchObject({ docs: [], failed: 1 })
+  })
+
+  it('accepts a skill upstream lists by its path because its name is taken', async () => {
+    const catalog = catalogOf({ 'r/a': skill('dup') }, [{ category: 'r', name: 'r/a', path: '/h/r/a' }])
+
+    expect((await loadFromHermes(catalog)).docs).toHaveLength(1)
+  })
+
+  it('reports documents that collapse onto one id with different text', async () => {
+    const disk = new FakeDisk('C:\\skills', { 'c/x/SKILL.md': `${skill('z')}one`, 'c/y/SKILL.md': `${skill('z')}two` })
+    const prefs = new PrefsStore(null)
+    const store = new SkillStore(disk.bridge, prefs, null)
+
+    prefs.set({ skillsRoot: disk.root })
+    await store.load()
+    expect(store.get()).toMatchObject({ collisions: ['skill:c/z'], status: 'ready' })
+    expect(store.get().skills).toHaveLength(1)
   })
 })
 

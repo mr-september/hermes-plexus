@@ -8,7 +8,16 @@
 
 import { NO_ACCESS, type VaultFs } from './files'
 import type { PrefsStore } from './prefs'
-import { EXCLUDED_SKILL_DIRS, indexSkills, isExcludedSkillPath, type SkillDoc, type SkillIndex } from './skills'
+import { normalizeSlashes } from './model'
+import {
+  EXCLUDED_SKILL_DIRS,
+  indexSkills,
+  isExcludedSkillPath,
+  parseSkill,
+  skillCollisions,
+  type SkillDoc,
+  type SkillIndex
+} from './skills'
 import { readNote, scanVault } from './vault-fs'
 
 /** Folder reads go to the app's main process and can run wide. */
@@ -22,11 +31,15 @@ const BACKEND_CONCURRENCY = 2
 /** The two Hermes calls the backend source needs. */
 export interface SkillCatalog {
   /** The SKILL.md text for a skill name or `category/folder`. */
-  detail: (id: string) => Promise<{ content?: null | string; kind?: null | string; message?: null | string; ok: boolean }>
+  detail: (
+    id: string
+  ) => Promise<{ content?: null | string; id?: null | string; kind?: null | string; message?: null | string; ok: boolean }>
   list: () => Promise<{ category?: null | string; name: string; path?: null | string }[]>
 }
 
 export interface SkillLoad {
+  /** Lookups that answered with another skill's document, or one already taken by another skill. */
+  collisions: string[]
   docs: SkillDoc[]
   /** Skills the source listed whose text could not be read. */
   failed: number
@@ -59,10 +72,22 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, stale: Stale, 
   return out
 }
 
-const collect = (found: readonly (null | SkillDoc)[]): SkillLoad => {
-  const docs = found.filter((doc): doc is SkillDoc => doc !== null)
+/** Upstream truncates the names it lists to this length. */
+const NAME_LENGTH = 64
 
-  return { docs, failed: found.length - docs.length }
+type CatalogRow = Awaited<ReturnType<SkillCatalog['list']>>[number]
+
+/**
+ * Whether the document answering lookup `id` is the skill `row` lists. The listed name is the declared one, except
+ * that upstream lists a skill whose name is taken by its path relative to the skills root; then only the exact
+ * lookup by that path vouches for it.
+ */
+function isListed(doc: SkillDoc, row: CatalogRow, id: string): boolean {
+  if (row.name.includes('/') && id === row.name && normalizeSlashes(row.path ?? '').endsWith(`/${row.name}`)) {
+    return true
+  }
+
+  return parseSkill(doc).name.slice(0, NAME_LENGTH) === row.name.trim().slice(0, NAME_LENGTH)
 }
 
 export async function loadFromHermes(catalog: SkillCatalog, stale: Stale = never): Promise<SkillLoad> {
@@ -71,9 +96,12 @@ export async function loadFromHermes(catalog: SkillCatalog, stale: Stale = never
   const found = await mapLimit(rows, BACKEND_CONCURRENCY, stale, async row => {
     const parts = (row.path ?? '').split(/[\\/]+/).filter(Boolean)
     const dir = parts[parts.length - 1] ?? row.name
-
     // `category/folder` names one skill even when two share a name; the plain name covers external skill folders.
-    for (const id of parts.length > 1 ? [parts.slice(-2).join('/'), row.name] : [row.name]) {
+    const qualified = parts.length > 1 ? parts.slice(-2).join('/') : row.name
+    const ids = row.name.includes('/') ? [row.name, qualified] : [qualified, row.name]
+    let mismatch: null | string = null
+
+    for (const id of new Set(ids)) {
       if (stale() || id.startsWith(MEMORY_PREFIX)) {
         continue
       }
@@ -81,19 +109,52 @@ export async function loadFromHermes(catalog: SkillCatalog, stale: Stale = never
       try {
         const res = await catalog.detail(id)
 
-        // Older gateways send no `kind`; one that does must say this is a skill.
-        if (res.ok && (res.kind ?? 'skill') === 'skill' && typeof res.content === 'string') {
-          return { category: row.category ?? '', dir, text: res.content }
+        // Older gateways send no `kind` or `id`; one that does must say this is the skill that was asked for.
+        if (res.ok && (res.kind ?? 'skill') === 'skill' && (res.id ?? id) === id && typeof res.content === 'string') {
+          const doc = { category: row.category ?? '', dir, text: res.content }
+
+          if (isListed(doc, row, id)) {
+            return { doc, id, row }
+          }
+
+          mismatch = id
         }
       } catch {
         // Try the next id; a skill that answers to neither is counted as failed.
       }
     }
 
-    return null
+    return { doc: null, id: mismatch, row }
   })
 
-  return collect(found)
+  const docs: SkillDoc[] = []
+  const collisions: string[] = []
+  const taken = new Map<string, string>()
+  let failed = 0
+
+  // In list order, so which of two skills keeps a shared lookup does not depend on which answered first.
+  for (const item of found) {
+    // A superseded load leaves holes; it is never published.
+    if (!item) {
+      failed++
+
+      continue
+    }
+
+    const { doc, id, row } = item
+    const key = row.path || row.name
+
+    if (doc && (taken.get(id!) ?? key) === key) {
+      taken.set(id!, key)
+      docs.push(doc)
+    } else if (id !== null) {
+      collisions.push(id)
+    } else {
+      failed++
+    }
+  }
+
+  return { collisions, docs, failed }
 }
 
 /** Every SKILL.md under a granted folder. Dot folders and dependency trees are not walked. */
@@ -120,17 +181,20 @@ export async function loadFromFolder(fs: VaultFs, root: string, stale: Stale = n
     }
   )
 
-  return collect(found)
+  const docs = found.filter((doc): doc is SkillDoc => doc !== null)
+
+  return { collisions: [], docs, failed: found.length - docs.length }
 }
 
 export interface SkillState {
+  collisions: string[]
   error?: string
   failed: number
   skills: SkillIndex[]
   status: 'error' | 'idle' | 'loading' | 'ready'
 }
 
-const IDLE: SkillState = { failed: 0, skills: [], status: 'idle' }
+const IDLE: SkillState = { collisions: [], failed: 0, skills: [], status: 'idle' }
 
 /** Loads on first demand (nothing is read while only notes are shown) and again on request or a new skills folder. */
 export class SkillStore {
@@ -189,19 +253,24 @@ export class SkillStore {
     const stale = () => token !== this.token
 
     this.loadedRoot = root
-    this.patch({ failed: 0, skills: kept, status: 'loading' })
+    this.patch({ collisions: [], failed: 0, skills: kept, status: 'loading' })
 
     try {
       if (!root && !this.catalog) {
         throw new Error(SKILLS_UNAVAILABLE)
       }
 
-      const { docs, failed } = root
+      const { collisions, docs, failed } = root
         ? await loadFromFolder(this.fs, root, stale)
         : await loadFromHermes(this.catalog!, stale)
 
       if (!stale()) {
-        this.patch({ failed, skills: indexSkills(docs), status: 'ready' })
+        this.patch({
+          collisions: [...new Set([...collisions, ...skillCollisions(docs)])],
+          failed,
+          skills: indexSkills(docs),
+          status: 'ready'
+        })
       }
     } catch (error) {
       if (!stale()) {
@@ -213,7 +282,9 @@ export class SkillStore {
           this.loadedRoot = null
         }
 
-        this.patch({ error: message === NO_ACCESS ? NO_ACCESS : message, failed: 0, skills: root ? kept : [], status: 'error' })
+        const code = message === NO_ACCESS ? NO_ACCESS : message
+
+        this.patch({ collisions: [], error: code, failed: 0, skills: root ? kept : [], status: 'error' })
       }
     }
   }
