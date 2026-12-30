@@ -100,11 +100,11 @@ The schema is upstream Hermes's: `agent/learning_graph.py` treats declared `rela
 | skill to note | dash-dot | `[[wikilinks]]` in the `SKILL.md` body (code excluded), resolved like vault wikilinks |
 | skill to note | dotted | an absolute Windows path in the body through a folder named like your vault, ending `.md`, such as `C:\Users\me\MyVault\Projects\Plan.md` |
 
-A skill and a note get at most one edge; a wikilink wins over a path. A reference that matches nothing draws no edge and no placeholder node: it is counted as *unresolved* under the graph, and hovering or clicking the skill lists it.
+A skill and a note get at most one edge; a wikilink wins over a path. A path that does not pass through a folder named like your vault is taken to be about something else: it is neither drawn nor counted. A reference that matches nothing draws no edge and no placeholder node: it is counted as *unresolved* under the graph, and hovering or clicking the skill lists it.
 
 ### Legend
 
-Notes are circles coloured by top-level folder. Skills are diamonds coloured by category, from a fixed 12-colour palette (colours repeat beyond 12 categories). Node size grows with the links drawn in the current view. Unlinked skills are shown by default, with their own setting for the unlinked-nodes button in the Skills view. Node positions are remembered for the Notes view only.
+Notes are circles coloured by top-level folder. Skills are diamonds coloured by category, from a fixed 12-colour palette: the colour comes from the category's name, so it does not change when categories are added, and two categories can share one. Node size grows with the links the current view has. Size and "unlinked" are worked out before folders are hidden, so a node whose only neighbour is hidden keeps its size and is not treated as unlinked. Two notes that link to each other count as two links but are drawn as one line. Unlinked skills are shown by default. The unlinked-nodes button sets this for skills in the Skills view and for notes elsewhere; in **Both**, skills follow the Skills view setting. Layouts are saved for the Notes view only (the others are kept while the tab is open); pinned nodes keep their place in each view and layout.
 
 ### Where skills come from
 

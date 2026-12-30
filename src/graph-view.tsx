@@ -128,7 +128,8 @@ export function GraphView(props: GraphViewProps) {
   /** The camera is exactly where the last framing put it (so a viewport resize re-frames instead of drifting). */
   const anchoredRef = useRef(false)
   const [pointer, setPointer] = useState(false)
-  const [skillTip, setSkillTip] = useState<string | undefined>(undefined)
+  /** The hovered skill, by id: its tooltip is read from the current graph, so a reload cannot leave a stale one. */
+  const [tipId, setTipId] = useState<null | string>(null)
   /** The region the camera is in (null = the whole map) and the region under the pointer, for the path display. */
   const [current, setCurrentState] = useState<null | string>(null)
   const currentRef = useRef<null | string>(null)
@@ -697,7 +698,7 @@ export function GraphView(props: GraphViewProps) {
       hoverRef.current = overId
       setHoveredRegion(regionId)
       setPointer(over !== null || label !== null)
-      setSkillTip(over?.kind === 'skill' ? skillSummary(over, t) : undefined)
+      setTipId(over?.kind === 'skill' ? over.id : null)
 
       if (changed) {
         draw()
@@ -829,6 +830,9 @@ export function GraphView(props: GraphViewProps) {
   }
 
   const hasSkills = source.nodes.some(node => node.kind === 'skill')
+  // The key lists only what this view can draw: the skills view has no notes, so no note or skill-to-note lines.
+  const hasNotes = source.nodes.some(node => node.kind !== 'skill')
+  const tipNode = tipId === null ? undefined : graph.nodes.find(node => node.id === tipId)
   const skillCount = graph.nodes.filter(node => node.kind === 'skill').length
   const unresolvedCount = graph.nodes.reduce(
     (sum, node) => sum + (node.unresolved ? node.unresolved.links.length + node.unresolved.paths.length + node.unresolved.related.length : 0),
@@ -912,7 +916,7 @@ export function GraphView(props: GraphViewProps) {
           hoverRef.current = null
           setHoveredRegion(null)
           setPointer(false)
-          setSkillTip(undefined)
+          setTipId(null)
           draw()
         }}
         onPointerMove={onPointerMove}
@@ -921,7 +925,7 @@ export function GraphView(props: GraphViewProps) {
         ref={canvasRef}
         style={{ cursor: pointer ? 'pointer' : 'grab' }}
         tabIndex={0}
-        title={skillTip ?? (nested ? t('graph.nestedHelp') : undefined)}
+        title={tipNode ? skillSummary(tipNode, t) : nested ? t('graph.nestedHelp') : undefined}
       />
       <div className="vc-legend">
         {legendFolders.map(folder => (
@@ -951,24 +955,32 @@ export function GraphView(props: GraphViewProps) {
       </div>
       {hasSkills && (
         <div aria-label={t('graph.key')} className="vc-key" role="group">
-          <span>
-            <span className="vc-dot" /> {t('graph.keyNote')}
-          </span>
+          {hasNotes && (
+            <span>
+              <span className="vc-dot" /> {t('graph.keyNote')}
+            </span>
+          )}
           <span>
             <span className="vc-dot" data-skill /> {t('graph.keySkill')}
           </span>
-          <span>
-            <EdgeSwatch /> {t('graph.keyWikilink')}
-          </span>
+          {hasNotes && (
+            <span>
+              <EdgeSwatch /> {t('graph.keyWikilink')}
+            </span>
+          )}
           <span>
             <EdgeSwatch dash={EDGE_DASH.related} /> related_skills
           </span>
-          <span>
-            <EdgeSwatch dash={EDGE_DASH.link} /> {t('graph.keySkillLink')}
-          </span>
-          <span>
-            <EdgeSwatch dash={EDGE_DASH.path} /> {t('graph.keyPath')}
-          </span>
+          {hasNotes && (
+            <>
+              <span>
+                <EdgeSwatch dash={EDGE_DASH.link} /> {t('graph.keySkillLink')}
+              </span>
+              <span>
+                <EdgeSwatch dash={EDGE_DASH.path} /> {t('graph.keyPath')}
+              </span>
+            </>
+          )}
         </div>
       )}
       {nested && geometry.root !== null && (

@@ -418,9 +418,23 @@ export function buildViewGraph(
 /** Distinct hues, far enough apart to tell neighbouring categories apart. */
 const SKILL_HUES = [205, 25, 135, 285, 50, 340, 170, 250, 0, 90, 315, 225]
 
-/** One palette hue per category folder, assigned in sorted order (repeats past the palette's length). */
-export function skillHues(folders: readonly string[]): Map<string, number> {
-  const categories = folders.filter(folder => folder.startsWith(SKILL_PREFIX)).sort()
+/** FNV-1a. */
+function hash(value: string): number {
+  let out = 2166136261
 
-  return new Map(categories.map((folder, index) => [folder, SKILL_HUES[index % SKILL_HUES.length]!]))
+  for (let i = 0; i < value.length; i++) {
+    out = Math.imul(out ^ value.charCodeAt(i), 16777619)
+  }
+
+  return out >>> 0
+}
+
+/**
+ * One palette hue per category folder, from its name alone, so a category keeps its colour when others come and go.
+ * Two categories may share a hue.
+ */
+export function skillHues(folders: readonly string[]): Map<string, number> {
+  const categories = folders.filter(folder => folder.startsWith(SKILL_PREFIX))
+
+  return new Map(categories.map(folder => [folder, SKILL_HUES[hash(folder) % SKILL_HUES.length]!]))
 }

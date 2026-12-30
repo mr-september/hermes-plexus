@@ -564,7 +564,7 @@ var en = {
     keySkill: "skill",
     keySkillLink: "skill wikilink",
     keyWikilink: "note wikilink",
-    skillStats: (skills, notes, links, unresolved) => `${skills} skills \xB7 ${notes} notes \xB7 ${links} links \xB7 ${unresolved} unresolved`,
+    skillStats: (skills, notes, links, unresolved) => `${skills} skills \xB7 ${notes} notes \xB7 ${links} links \xB7 ${unresolved} unresolved refs`,
     sharedNames: (count) => ` \xB7 ${count} shared name(s)`,
     view: "Graph contents",
     viewBoth: "Both",
@@ -585,7 +585,11 @@ var en = {
     showAll: "Show all",
     showFolder: (path) => `Show ${path}`,
     subtree: (notes) => `${notes} notes in this subtree`,
+    onlyUnlinked: "Everything here is unlinked, and unlinked nodes are turned off.",
+    showUnlinked: "Show unlinked",
     orphans: "Show unlinked notes",
+    orphansBoth: "Show unlinked notes (unlinked skills follow the Skills view setting)",
+    orphansSkills: "Show unlinked skills",
     search: "Filter notes\u2026 (#tag)",
     stats: (notes, links) => `${notes} notes \xB7 ${links} links`
   },
@@ -3886,9 +3890,16 @@ function buildViewGraph(vault, skills, mode, vaultRoot) {
   return { edges, nodes: [...noteNodes, ...skillNodes] };
 }
 var SKILL_HUES = [205, 25, 135, 285, 50, 340, 170, 250, 0, 90, 315, 225];
+function hash(value) {
+  let out = 2166136261;
+  for (let i3 = 0; i3 < value.length; i3++) {
+    out = Math.imul(out ^ value.charCodeAt(i3), 16777619);
+  }
+  return out >>> 0;
+}
 function skillHues(folders) {
-  const categories = folders.filter((folder) => folder.startsWith(SKILL_PREFIX)).sort();
-  return new Map(categories.map((folder, index2) => [folder, SKILL_HUES[index2 % SKILL_HUES.length]]));
+  const categories = folders.filter((folder) => folder.startsWith(SKILL_PREFIX));
+  return new Map(categories.map((folder) => [folder, SKILL_HUES[hash(folder) % SKILL_HUES.length]]));
 }
 
 // src/skill-store.ts
@@ -4064,11 +4075,11 @@ var SkillStore = class {
 var READ_CONCURRENCY = 16;
 var PERSIST_MS = 400;
 var hashText = (text2) => {
-  let hash = 2166136261;
+  let hash2 = 2166136261;
   for (let i3 = 0; i3 < text2.length; i3++) {
-    hash = Math.imul(hash ^ text2.charCodeAt(i3), 16777619);
+    hash2 = Math.imul(hash2 ^ text2.charCodeAt(i3), 16777619);
   }
-  return `${text2.length}:${hash >>> 0}`;
+  return `${text2.length}:${hash2 >>> 0}`;
 };
 async function mapLimit2(items, limit, fn) {
   let next = 0;
@@ -4241,12 +4252,12 @@ var VaultStore = class {
       if (!res.ok) {
         return;
       }
-      const hash = hashText(res.text);
+      const hash2 = hashText(res.text);
       const previous = this.cache.get(note.rel);
-      if (previous && previous.hash !== hash && this.ownWrites.get(note.rel) !== hash) {
+      if (previous && previous.hash !== hash2 && this.ownWrites.get(note.rel) !== hash2) {
         touched[note.rel] = this.now();
       }
-      this.cache.set(note.rel, { hash, index: indexNote(note.rel, res.text) });
+      this.cache.set(note.rel, { hash: hash2, index: indexNote(note.rel, res.text) });
       if (open.has(note.rel)) {
         disk.set(note.rel, res.text);
       }
@@ -4739,6 +4750,7 @@ var CSS = `
 .vc-graph { position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
 .vc-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 .vc-legend { position: absolute; left: 8px; top: 38px; display: flex; flex-wrap: wrap; gap: 2px 10px; max-width: 60%;
+  max-height: 40%; overflow-y: auto; align-content: flex-start;
   font-size: 0.6875rem; color: var(--vc-dim); }
 .vc-legend button { display: inline-flex; align-items: center; gap: 4px; padding: 0 2px; }
 .vc-legend button[data-off="true"] { opacity: 0.4; text-decoration: line-through; }
@@ -4752,8 +4764,13 @@ var CSS = `
 .vc-key { position: absolute; right: 8px; bottom: 44px; display: flex; flex-direction: column; gap: 1px; color: var(--vc-dim);
   font-size: 0.6875rem; pointer-events: none; }
 .vc-key > span { display: flex; align-items: center; gap: 6px; justify-content: flex-start; }
-.vc-toolbar { position: absolute; left: 8px; right: 8px; top: 6px; display: flex; align-items: center; gap: 6px; }
-.vc-toolbar input { flex: 0 1 12rem; width: 12rem; min-width: 0; }
+.vc-toolbar { position: absolute; left: 8px; right: 8px; top: 6px; display: flex; align-items: center; gap: 6px;
+  overflow-x: auto; scrollbar-width: thin; }
+.vc-toolbar > * { flex-shrink: 0; }
+.vc-toolbar input { flex: 0 1 12rem; width: 12rem; min-width: 6rem; }
+.vc-recover { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 12px; pointer-events: none; }
+.vc-recover button { pointer-events: auto; }
 .vc-toggle { padding: 1px 6px; color: var(--vc-dim); }
 .vc-seg { display: inline-flex; border: 1px solid var(--vc-line); border-radius: 4px; overflow: hidden; font-size: 0.6875rem; }
 .vc-seg button { padding: 1px 8px; border-radius: 0; color: var(--vc-dim); }
@@ -7177,7 +7194,7 @@ function HiddenControls({ entries, legendFolders, nodes, onClear, onShow }) {
 }
 
 // src/graph-view.tsx
-import { jsx as jsx4, jsxs as jsxs4 } from "react/jsx-runtime";
+import { Fragment as Fragment3, jsx as jsx4, jsxs as jsxs4 } from "react/jsx-runtime";
 var CURRENT_FRACTION = 0.25;
 var FIT_CAP = 1.8;
 function skillSummary(node, t2) {
@@ -7218,7 +7235,7 @@ function GraphView(props) {
   const labelBoxesRef = useRef3([]);
   const anchoredRef = useRef3(false);
   const [pointer, setPointer] = useState2(false);
-  const [skillTip, setSkillTip] = useState2(void 0);
+  const [tipId, setTipId] = useState2(null);
   const [current, setCurrentState] = useState2(null);
   const currentRef = useRef3(null);
   const [hoverRegion, setHoverRegion] = useState2(null);
@@ -7613,7 +7630,7 @@ function GraphView(props) {
       hoverRef.current = overId;
       setHoveredRegion(regionId);
       setPointer(over !== null || label !== null);
-      setSkillTip(over?.kind === "skill" ? skillSummary(over, t2) : void 0);
+      setTipId(over?.kind === "skill" ? over.id : null);
       if (changed) {
         draw();
       }
@@ -7700,6 +7717,8 @@ function GraphView(props) {
     announce(still === null ? t2("graph.announceShown", action.path) : t2("graph.announceStill", action.path, still));
   };
   const hasSkills = source.nodes.some((node) => node.kind === "skill");
+  const hasNotes = source.nodes.some((node) => node.kind !== "skill");
+  const tipNode = tipId === null ? void 0 : graph.nodes.find((node) => node.id === tipId);
   const skillCount = graph.nodes.filter((node) => node.kind === "skill").length;
   const unresolvedCount = graph.nodes.reduce(
     (sum, node) => sum + (node.unresolved ? node.unresolved.links.length + node.unresolved.paths.length + node.unresolved.related.length : 0),
@@ -7764,7 +7783,7 @@ function GraphView(props) {
           hoverRef.current = null;
           setHoveredRegion(null);
           setPointer(false);
-          setSkillTip(void 0);
+          setTipId(null);
           draw();
         },
         onPointerMove,
@@ -7773,7 +7792,7 @@ function GraphView(props) {
         ref: canvasRef,
         style: { cursor: pointer ? "pointer" : "grab" },
         tabIndex: 0,
-        title: skillTip ?? (nested ? t2("graph.nestedHelp") : void 0)
+        title: tipNode ? skillSummary(tipNode, t2) : nested ? t2("graph.nestedHelp") : void 0
       }
     ),
     /* @__PURE__ */ jsxs4("div", { className: "vc-legend", children: [
@@ -7811,7 +7830,7 @@ function GraphView(props) {
       )
     ] }),
     hasSkills && /* @__PURE__ */ jsxs4("div", { "aria-label": t2("graph.key"), className: "vc-key", role: "group", children: [
-      /* @__PURE__ */ jsxs4("span", { children: [
+      hasNotes && /* @__PURE__ */ jsxs4("span", { children: [
         /* @__PURE__ */ jsx4("span", { className: "vc-dot" }),
         " ",
         t2("graph.keyNote")
@@ -7821,7 +7840,7 @@ function GraphView(props) {
         " ",
         t2("graph.keySkill")
       ] }),
-      /* @__PURE__ */ jsxs4("span", { children: [
+      hasNotes && /* @__PURE__ */ jsxs4("span", { children: [
         /* @__PURE__ */ jsx4(EdgeSwatch, {}),
         " ",
         t2("graph.keyWikilink")
@@ -7830,15 +7849,17 @@ function GraphView(props) {
         /* @__PURE__ */ jsx4(EdgeSwatch, { dash: EDGE_DASH.related }),
         " related_skills"
       ] }),
-      /* @__PURE__ */ jsxs4("span", { children: [
-        /* @__PURE__ */ jsx4(EdgeSwatch, { dash: EDGE_DASH.link }),
-        " ",
-        t2("graph.keySkillLink")
-      ] }),
-      /* @__PURE__ */ jsxs4("span", { children: [
-        /* @__PURE__ */ jsx4(EdgeSwatch, { dash: EDGE_DASH.path }),
-        " ",
-        t2("graph.keyPath")
+      hasNotes && /* @__PURE__ */ jsxs4(Fragment3, { children: [
+        /* @__PURE__ */ jsxs4("span", { children: [
+          /* @__PURE__ */ jsx4(EdgeSwatch, { dash: EDGE_DASH.link }),
+          " ",
+          t2("graph.keySkillLink")
+        ] }),
+        /* @__PURE__ */ jsxs4("span", { children: [
+          /* @__PURE__ */ jsx4(EdgeSwatch, { dash: EDGE_DASH.path }),
+          " ",
+          t2("graph.keyPath")
+        ] })
       ] })
     ] }),
     nested && geometry.root !== null && /* @__PURE__ */ jsxs4("nav", { "aria-label": t2("graph.pathLabel"), className: "vc-crumbs", children: [
@@ -26670,7 +26691,7 @@ function EmbeddedNote({
 }
 
 // src/note-pane.tsx
-import { Fragment as Fragment3, jsx as jsx7, jsxs as jsxs6 } from "react/jsx-runtime";
+import { Fragment as Fragment4, jsx as jsx7, jsxs as jsxs6 } from "react/jsx-runtime";
 function NotePane(props) {
   const { active, notes } = props;
   const t2 = usePluginI18n6(PLUGIN_ID);
@@ -26694,7 +26715,7 @@ function NotePane(props) {
       item.draft !== item.base && /* @__PURE__ */ jsx7("span", { "aria-label": t2("note.unsaved"), className: "vc-unsaved" }),
       /* @__PURE__ */ jsx7("button", { "aria-label": t2("common.close"), onClick: () => props.onClose(item.rel), title: t2("common.close"), type: "button", children: /* @__PURE__ */ jsx7(Codicon3, { name: "close", size: "0.75rem" }) })
     ] }, item.rel)) }),
-    note ? /* @__PURE__ */ jsxs6(Fragment3, { children: [
+    note ? /* @__PURE__ */ jsxs6(Fragment4, { children: [
       /* @__PURE__ */ jsxs6("div", { className: "vc-subbar", children: [
         /* @__PURE__ */ jsx7("span", { className: "vc-path", children: note.rel }),
         /* @__PURE__ */ jsx7("span", { "aria-live": "polite", children: status(note) }),
@@ -26739,7 +26760,7 @@ function NotePane(props) {
 }
 
 // src/workspace.tsx
-import { Fragment as Fragment4, jsx as jsx8, jsxs as jsxs7 } from "react/jsx-runtime";
+import { Fragment as Fragment5, jsx as jsx8, jsxs as jsxs7 } from "react/jsx-runtime";
 var FULL_RESCAN_LIMIT = 1500;
 var STEP = 0.05;
 var LAYOUTS = [
@@ -26805,11 +26826,18 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
   const selected = useMemo5(() => shown.nodes.some((node) => node.id === active) ? active : null, [active, shown]);
   const legendFolders = useMemo5(() => [...new Set(viewGraph.nodes.map((node) => node.folder))].sort(), [viewGraph]);
   const orphanPref = view === "skills" ? "showSkillOrphans" : "showOrphans";
-  const viewPositions = useMemo5(
-    () => view === "notes" ? vault.positions : Object.fromEntries(vault.pinned.flatMap((id) => vault.positions[id] ? [[id, vault.positions[id]]] : [])),
-    [vault.pinned, vault.positions, view]
-  );
   const layout = `${view}:${prefs.cluster}`;
+  const seeds = useRef6(/* @__PURE__ */ new Map());
+  const seedKey = `${root}|${layout}`;
+  const keepSeeds = (spots) => seeds.current.set(seedKey, { ...seeds.current.get(seedKey), ...spots });
+  const kept = view === "notes" ? void 0 : seeds.current.get(seedKey);
+  const notesModeMatches = vault.positionsMode === void 0 || vault.positionsMode === prefs.cluster;
+  const viewPositions = view === "notes" ? vault.positions : {
+    ...Object.fromEntries(
+      notesModeMatches ? vault.pinned.flatMap((id) => vault.positions[id] ? [[id, vault.positions[id]]] : []) : []
+    ),
+    ...kept
+  };
   const getTitles = useCallback(() => store.get().notes.map((note) => noteTitle(note.rel)), [store]);
   const resolveAsset = useMemo5(() => assetResolver(state.assets.map((asset) => asset.rel)), [state.assets]);
   const resolveNote = useMemo5(() => linkResolver(notes.map((note) => note.rel)), [notes]);
@@ -26853,12 +26881,20 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
       prefsStore.useVault(picked);
     }
   };
+  const skillNotice = useRef6(null);
+  useEffect6(() => {
+    if (skillNotice.current !== null && store.get().notice?.text === skillNotice.current) {
+      store.dismissNotice();
+    }
+    skillNotice.current = null;
+  }, [skillState.skills, store, view]);
   const openRel = useCallback(
     (rel) => {
       if (rel.startsWith(SKILL_PREFIX)) {
         const node = viewGraph.nodes.find((item) => item.id === rel);
         if (node) {
-          store.notify("info", skillSummary(node, t2));
+          skillNotice.current = skillSummary(node, t2);
+          store.notify("info", skillNotice.current);
         }
         return;
       }
@@ -26905,6 +26941,9 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
     skillState.warnings.length ? t2("skills.incomplete", skillState.warnings.map((item) => `${item.path || "/"} (${t2(`skills.scan.${item.kind}`)})`).join(", ")) : ""
   ].filter(Boolean);
   const skillProblem = skillProblems.join(" ");
+  const noSkillsInBoth = view === "both" && skillState.status === "ready" && !skillState.skills.length && !skillProblem && notes.length > 0;
+  const allUnlinkedOff = view !== "notes" && !shown.nodes.length && viewGraph.nodes.some((node) => !isHiddenDir(hiddenInGraph, node.dir));
+  const orphanLabel = view === "skills" ? "graph.orphansSkills" : view === "both" ? "graph.orphansBoth" : "graph.orphans";
   return /* @__PURE__ */ jsxs7("div", { className: "vc-root", children: [
     /* @__PURE__ */ jsx8("div", { className: "vc-tree-col", style: { width: prefs.treeOpen ? "15rem" : "1.75rem" }, children: prefs.treeOpen ? /* @__PURE__ */ jsx8(
       FileTree,
@@ -26955,6 +26994,7 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
         /* @__PURE__ */ jsx8("button", { className: "vc-btn", onClick: () => setDismissedWarnings(warningKey), type: "button", children: t2("warn.dismiss") })
       ] }),
       skillProblem && /* @__PURE__ */ jsx8("div", { className: "vc-banner vc-danger", role: "alert", children: /* @__PURE__ */ jsx8("span", { style: { flex: 1 }, children: skillProblem }) }),
+      noSkillsInBoth && /* @__PURE__ */ jsx8("div", { className: "vc-banner vc-dim", role: "status", children: t2("skills.none") }),
       state.notice && /* @__PURE__ */ jsx8(
         "button",
         {
@@ -26986,7 +27026,7 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
                 failed === NO_ACCESS && /* @__PURE__ */ jsx8("div", { className: "vc-dim", children: t2("empty.sameFolderHint") }),
                 failed === NO_ACCESS && grantedChoices
               ] }) : noNotes ? /* @__PURE__ */ jsxs7("div", { className: "vc-empty", tabIndex: -1, children: [
-                /* @__PURE__ */ jsx8("div", { children: t2(view === "skills" ? "skills.none" : "empty.noNotes") }),
+                !(view === "skills" && skillProblem) && /* @__PURE__ */ jsx8("div", { children: t2(view === "skills" ? "skills.none" : "empty.noNotes") }),
                 /* @__PURE__ */ jsx8(
                   HiddenControls,
                   {
@@ -27011,9 +27051,9 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
                   onHidePath: (path) => store.hideInGraph(path),
                   onOpen: openRel,
                   onShowPath: (path) => store.showInGraph(path),
-                  nestedPositions: view === "notes" ? vault.nestedPositions : void 0,
-                  onNestedPositions: (positions) => view === "notes" && store.setNestedPositions(positions),
-                  onPositions: (mode, positions) => view === "notes" && store.setPositions(mode, positions),
+                  nestedPositions: view === "notes" ? vault.nestedPositions : kept,
+                  onNestedPositions: (positions) => view === "notes" ? store.setNestedPositions(positions) : void keepSeeds(positions),
+                  onPositions: (mode, positions) => view === "notes" ? store.setPositions(mode, positions) : void keepSeeds(positions),
                   onToggleFolder: (folder) => store.toggleFolderInGraph(folder),
                   onTogglePin: (rel) => store.togglePin(rel),
                   openRels,
@@ -27029,6 +27069,18 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
                 },
                 view
               ),
+              !failed && !noNotes && allUnlinkedOff && /* @__PURE__ */ jsxs7("div", { className: "vc-recover", role: "status", children: [
+                /* @__PURE__ */ jsx8("div", { children: t2("graph.onlyUnlinked") }),
+                /* @__PURE__ */ jsx8(
+                  "button",
+                  {
+                    className: "vc-btn",
+                    onClick: () => prefsStore.set(view === "both" ? { showOrphans: true, showSkillOrphans: true } : { showSkillOrphans: true }),
+                    type: "button",
+                    children: t2("graph.showUnlinked")
+                  }
+                )
+              ] }),
               !failed && (!noNotes || skills) && /* @__PURE__ */ jsxs7("div", { className: "vc-toolbar", children: [
                 /* @__PURE__ */ jsx8(
                   "input",
@@ -27061,11 +27113,12 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
                 /* @__PURE__ */ jsx8(
                   "button",
                   {
+                    "aria-label": t2(orphanLabel),
                     "aria-pressed": prefs[orphanPref],
                     className: "vc-toggle",
                     "data-on": prefs[orphanPref],
                     onClick: () => prefsStore.set({ [orphanPref]: !prefs[orphanPref] }),
-                    title: t2("graph.orphans"),
+                    title: t2(orphanLabel),
                     type: "button",
                     children: /* @__PURE__ */ jsx8(Codicon4, { name: "circle-small", size: "0.95rem" })
                   }
@@ -27132,7 +27185,7 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
                 (state.status.loading || skillsBusy) && /* @__PURE__ */ jsx8("span", { className: "vc-dim", children: "\u2026" })
               ] })
             ] }),
-            hasNotes && /* @__PURE__ */ jsxs7(Fragment4, { children: [
+            hasNotes && /* @__PURE__ */ jsxs7(Fragment5, { children: [
               /* @__PURE__ */ jsx8(
                 "div",
                 {

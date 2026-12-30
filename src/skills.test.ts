@@ -296,10 +296,14 @@ describe('skill folders and colours', () => {
     expect(isExcludedSkillPath('/home/u/.hermes/skills/a/b')).toBe(false)
   })
 
-  it('assigns category hues in sorted order and ignores vault folders', () => {
+  it('keeps a category colour when another category appears before it', () => {
+    expect(skillHues(['skill:aaa', 'skill:zoo']).get('skill:zoo')).toBe(skillHues(['skill:zoo']).get('skill:zoo'))
+  })
+
+  it('assigns category hues and ignores vault folders', () => {
     const hues = skillHues(['skill:b', 'Projects', 'skill:a'])
 
-    expect([...hues.keys()]).toEqual(['skill:a', 'skill:b'])
+    expect([...hues.keys()]).toEqual(['skill:b', 'skill:a'])
     expect(hues.get('skill:a')).not.toBe(hues.get('skill:b'))
   })
 })

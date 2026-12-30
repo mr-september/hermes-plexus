@@ -729,6 +729,36 @@ describe('GraphView nested folder regions', () => {
   })
 })
 
+describe('GraphView skill tooltip and key', () => {
+  const skill = (description: string): VaultGraph => ({
+    edges: [],
+    nodes: [{ degree: 0, description, dir: 'skill:c', folder: 'skill:c', id: 'skill:c/a', kind: 'skill', tags: [], title: 'a' }]
+  })
+  const at = (graph: VaultGraph) => props(graph, { legendFolders: ['skill:c'], positions: { 'skill:c/a': [0, 0] } })
+
+  it('follows the graph while the pointer stays on a skill', async () => {
+    const view = render(<GraphView {...at(skill('old text'))} />)
+    const canvas = document.querySelector('canvas')!
+
+    await act(() => vi.advanceTimersByTimeAsync(100))
+    fireEvent.pointerMove(canvas, { clientX: 400, clientY: 300 })
+    expect(canvas.title).toContain('old text')
+
+    view.rerender(<GraphView {...at(skill('new text'))} />)
+    expect(canvas.title).toContain('new text')
+  })
+
+  it('lists no note styles when there are no notes', () => {
+    render(<GraphView {...at(skill(''))} />)
+
+    const key = document.querySelector('.vc-key')!
+
+    // The skill shape and the related_skills line, and nothing about notes.
+    expect(key.querySelectorAll(':scope > span')).toHaveLength(2)
+    expect(key.textContent).toContain('related_skills')
+  })
+})
+
 describe('GraphView position persistence', () => {
   const firstPaintDiscs = () => noteDiscs(paintsFrom()[0]!)
   const near = (a: [number, number, number][], b: [number, number][], tol: number) =>

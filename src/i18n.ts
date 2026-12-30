@@ -41,7 +41,7 @@ export const en = {
     keySkillLink: 'skill wikilink',
     keyWikilink: 'note wikilink',
     skillStats: (skills: number, notes: number, links: number, unresolved: number) =>
-      `${skills} skills · ${notes} notes · ${links} links · ${unresolved} unresolved`,
+      `${skills} skills · ${notes} notes · ${links} links · ${unresolved} unresolved refs`,
     sharedNames: (count: number) => ` · ${count} shared name(s)`,
     view: 'Graph contents',
     viewBoth: 'Both',
@@ -63,7 +63,11 @@ export const en = {
     showAll: 'Show all',
     showFolder: (path: string) => `Show ${path}`,
     subtree: (notes: number) => `${notes} notes in this subtree`,
+    onlyUnlinked: 'Everything here is unlinked, and unlinked nodes are turned off.',
+    showUnlinked: 'Show unlinked',
     orphans: 'Show unlinked notes',
+    orphansBoth: 'Show unlinked notes (unlinked skills follow the Skills view setting)',
+    orphansSkills: 'Show unlinked skills',
     search: 'Filter notes… (#tag)',
     stats: (notes: number, links: number) => `${notes} notes · ${links} links`
   },

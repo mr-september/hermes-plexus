@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { FakeDisk } from '../test/fake-disk'
@@ -288,15 +288,70 @@ describe('VaultWorkspace skills views', () => {
     expect(list).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('radio', { name: 'Skills' }))
-    await screen.findByText('1 skills · 0 notes · 0 links · 1 unresolved')
+    await screen.findByText('1 skills · 0 notes · 0 links · 1 unresolved refs')
     expect(screen.getByRole('button', { name: 'research' })).toBeTruthy()
 
     fireEvent.click(screen.getByRole('radio', { name: 'Both' }))
-    await screen.findByText('1 skills · 2 notes · 2 links · 1 unresolved')
+    await screen.findByText('1 skills · 2 notes · 2 links · 1 unresolved refs')
 
     fireEvent.click(screen.getByRole('radio', { name: 'Notes' }))
     await screen.findByText('2 notes · 1 links')
     expect(screen.queryByRole('button', { name: 'research' })).toBeNull()
+  })
+
+  it('shows a load error without also saying that no skills were found', async () => {
+    const skills = new SkillStore(disk.bridge, prefs, {
+      detail: async () => ({ ok: false }),
+      list: async () => Promise.reject(new Error('offline'))
+    })
+
+    prefs.set({ view: 'skills' })
+    render(<VaultWorkspace fs={disk.bridge} prefs={prefs} skills={skills} store={store} />)
+    await screen.findByText(/offline/)
+    expect(screen.queryByText('No skills found.')).toBeNull()
+  })
+
+  it('says there are no skills in the combined view', async () => {
+    const skills = new SkillStore(disk.bridge, prefs, { detail: async () => ({ ok: false }), list: async () => [] })
+
+    prefs.set({ view: 'both' })
+    render(<VaultWorkspace fs={disk.bridge} prefs={prefs} skills={skills} store={store} />)
+    expect(await screen.findByText('No skills found.')).toBeTruthy()
+  })
+
+  it('offers to show unlinked skills when turning them off has emptied the view', async () => {
+    prefs.set({ showSkillOrphans: false, view: 'skills' })
+    render(<VaultWorkspace fs={disk.bridge} prefs={prefs} skills={skillStore()} store={store} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show unlinked' }))
+    expect(prefs.get().showSkillOrphans).toBe(true)
+    expect(await screen.findByText(/^1 skills/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Show unlinked skills' })).toBeTruthy()
+  })
+
+  it('drops the notice about a skill once the skills are read again', async () => {
+    prefs.set({ view: 'skills' })
+    render(<VaultWorkspace fs={disk.bridge} prefs={prefs} skills={skillStore()} store={store} />)
+    await screen.findByText(/^1 skills/)
+    act(() => graphProps.at(-1)!.onOpen('skill:research/scan'))
+    expect(store.get().notice?.text).toContain('scan (research)')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload skills' }))
+    await waitFor(() => expect(store.get().notice).toBeNull())
+  })
+
+  it('seeds a skills layout from the one it had before the view was switched', async () => {
+    prefs.set({ view: 'skills' })
+    render(<VaultWorkspace fs={disk.bridge} prefs={prefs} skills={skillStore()} store={store} />)
+    await screen.findByText(/^1 skills/)
+    act(() => graphProps.at(-1)!.onPositions('folder', { 'skill:research/scan': [11, 12] }))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Notes' }))
+    await screen.findByText('2 notes · 1 links')
+    fireEvent.click(screen.getByRole('radio', { name: 'Skills' }))
+    await screen.findByText(/^1 skills/)
+
+    expect(graphProps.at(-1)!.positions['skill:research/scan']).toEqual([11, 12])
+    expect(store.get().vault.positions['skill:research/scan']).toBeUndefined()
   })
 
   it('clears only the hidden entries the view lists', async () => {
@@ -334,17 +389,17 @@ describe('VaultWorkspace skills views', () => {
     await waitFor(() => expect(selections.at(-1)).toBe('Alpha.md'))
 
     fireEvent.click(screen.getByRole('radio', { name: 'Skills' }))
-    await screen.findByText('1 skills · 0 notes · 0 links · 1 unresolved')
+    await screen.findByText('1 skills · 0 notes · 0 links · 1 unresolved refs')
     expect(selections.at(-1)).toBeNull()
     expect(store.get().active).toBe('Alpha.md')
 
     fireEvent.click(screen.getByRole('radio', { name: 'Both' }))
-    await screen.findByText('1 skills · 2 notes · 2 links · 1 unresolved')
+    await screen.findByText('1 skills · 2 notes · 2 links · 1 unresolved refs')
     expect(selections.at(-1)).toBe('Alpha.md')
 
     // Its folder (the root) hidden from the combined view: the note stays open, the graph stops focusing it.
     store.hideInGraph('')
-    await screen.findByText('1 skills · 1 notes · 0 links · 1 unresolved')
+    await screen.findByText('1 skills · 1 notes · 0 links · 1 unresolved refs')
     expect(selections.at(-1)).toBeNull()
     expect(store.get().active).toBe('Alpha.md')
   })

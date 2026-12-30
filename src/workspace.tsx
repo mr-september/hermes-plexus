@@ -7,9 +7,10 @@ import { FileTree } from './file-tree'
 import { GraphView, skillSummary } from './graph-view'
 import { HiddenControls } from './hidden-controls'
 import { PLUGIN_ID } from './i18n'
+import { isHiddenDir } from './hidden'
 import { assetResolver, backlinksOf, clampSplit, filterGraph, linkResolver, noteTitle } from './model'
 import { NotePane } from './note-pane'
-import type { ClusterMode, LabelMode, PrefsStore } from './prefs'
+import type { ClusterMode, LabelMode, PinSpot, PrefsStore } from './prefs'
 import type { PreviewContext } from './preview'
 import type { SkillStore } from './skill-store'
 import { buildViewGraph, type GraphViewMode, SKILL_PREFIX } from './skills'
@@ -122,16 +123,25 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
   // The skills view has its own unlinked-nodes switch, so hiding unlinked notes never empties it.
   const orphanPref = view === 'skills' ? 'showSkillOrphans' : 'showOrphans'
 
-  // The skills and combined layouts are not remembered (they would overwrite the notes layout); pins still hold.
-  const viewPositions = useMemo(
-    () =>
-      view === 'notes'
-        ? vault.positions
-        : Object.fromEntries(vault.pinned.flatMap(id => (vault.positions[id] ? [[id, vault.positions[id]]] : []))),
-    [vault.pinned, vault.positions, view]
-  )
-
   const layout = `${view}:${prefs.cluster}`
+
+  // The skills and combined layouts are not saved (they would overwrite the notes layout), only kept while the tab is
+  // open so that switching back does not lay them out from scratch.
+  const seeds = useRef(new Map<string, Record<string, PinSpot>>())
+  const seedKey = `${root}|${layout}`
+  const keepSeeds = (spots: Record<string, PinSpot>) => seeds.current.set(seedKey, { ...seeds.current.get(seedKey), ...spots })
+  const kept = view === 'notes' ? undefined : seeds.current.get(seedKey)
+  const notesModeMatches = vault.positionsMode === undefined || vault.positionsMode === prefs.cluster
+
+  const viewPositions =
+    view === 'notes'
+      ? vault.positions
+      : ({
+          ...Object.fromEntries(
+            notesModeMatches ? vault.pinned.flatMap(id => (vault.positions[id] ? [[id, vault.positions[id]]] : [])) : []
+          ),
+          ...kept
+        } as Record<string, [number, number]>)
 
   const getTitles = useCallback(() => store.get().notes.map(note => noteTitle(note.rel)), [store])
 
@@ -195,6 +205,17 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
     }
   }
 
+  // The notice for a skill is a snapshot of it, so it goes when the skills or the view change.
+  const skillNotice = useRef<null | string>(null)
+
+  useEffect(() => {
+    if (skillNotice.current !== null && store.get().notice?.text === skillNotice.current) {
+      store.dismissNotice()
+    }
+
+    skillNotice.current = null
+  }, [skillState.skills, store, view])
+
   const openRel = useCallback(
     (rel: string) => {
       // A skill has no note pane: opening one says what it is and which of its references match nothing.
@@ -202,7 +223,8 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
         const node = viewGraph.nodes.find(item => item.id === rel)
 
         if (node) {
-          store.notify('info', skillSummary(node, t))
+          skillNotice.current = skillSummary(node, t)
+          store.notify('info', skillNotice.current)
         }
 
         return
@@ -281,6 +303,13 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
               : ''
           ].filter(Boolean)
   const skillProblem = skillProblems.join(' ')
+  const noSkillsInBoth =
+    view === 'both' && skillState.status === 'ready' && !skillState.skills.length && !skillProblem && notes.length > 0
+  // Something is there to draw and no folder hides it, so it is the unlinked-nodes switch that emptied the graph.
+  const allUnlinkedOff =
+    view !== 'notes' && !shown.nodes.length && viewGraph.nodes.some(node => !isHiddenDir(hiddenInGraph, node.dir))
+  const orphanLabel =
+    view === 'skills' ? 'graph.orphansSkills' : view === 'both' ? 'graph.orphansBoth' : 'graph.orphans'
 
   return (
     <div className="vc-root">
@@ -344,6 +373,11 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
             <span style={{ flex: 1 }}>{skillProblem}</span>
           </div>
         )}
+        {noSkillsInBoth && (
+          <div className="vc-banner vc-dim" role="status">
+            {t('skills.none')}
+          </div>
+        )}
         {state.notice && (
           <button
             className={`vc-notice ${state.notice.kind === 'error' ? 'vc-danger' : 'vc-dim'}`}
@@ -384,7 +418,8 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
               </div>
             ) : noNotes ? (
               <div className="vc-empty" tabIndex={-1}>
-                <div>{t(view === 'skills' ? 'skills.none' : 'empty.noNotes')}</div>
+                {/* A failed or partial load already says why; "none found" beside it would contradict it. */}
+                {!(view === 'skills' && skillProblem) && <div>{t(view === 'skills' ? 'skills.none' : 'empty.noNotes')}</div>}
                 <HiddenControls
                   entries={[...hiddenInGraph]}
                   legendFolders={legendFolders}
@@ -407,9 +442,13 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
                 onHidePath={path => store.hideInGraph(path)}
                 onOpen={openRel}
                 onShowPath={path => store.showInGraph(path)}
-                nestedPositions={view === 'notes' ? vault.nestedPositions : undefined}
-                onNestedPositions={positions => view === 'notes' && store.setNestedPositions(positions)}
-                onPositions={(mode, positions) => view === 'notes' && store.setPositions(mode, positions)}
+                nestedPositions={view === 'notes' ? vault.nestedPositions : (kept as typeof vault.nestedPositions | undefined)}
+                onNestedPositions={positions =>
+                  view === 'notes' ? store.setNestedPositions(positions) : void keepSeeds(positions)
+                }
+                onPositions={(mode, positions) =>
+                  view === 'notes' ? store.setPositions(mode, positions) : void keepSeeds(positions)
+                }
                 onToggleFolder={folder => store.toggleFolderInGraph(folder)}
                 onTogglePin={rel => store.togglePin(rel)}
                 openRels={openRels}
@@ -423,6 +462,18 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
                 tierEdges={!local}
                 touched={state.touched}
               />
+            )}
+            {!failed && !noNotes && allUnlinkedOff && (
+              <div className="vc-recover" role="status">
+                <div>{t('graph.onlyUnlinked')}</div>
+                <button
+                  className="vc-btn"
+                  onClick={() => prefsStore.set(view === 'both' ? { showOrphans: true, showSkillOrphans: true } : { showSkillOrphans: true })}
+                  type="button"
+                >
+                  {t('graph.showUnlinked')}
+                </button>
+              </div>
             )}
             {!failed && (!noNotes || skills) && (
               <div className="vc-toolbar">
@@ -450,11 +501,12 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
                   <Codicon name="target" size="0.85rem" />
                 </button>
                 <button
+                  aria-label={t(orphanLabel)}
                   aria-pressed={prefs[orphanPref]}
                   className="vc-toggle"
                   data-on={prefs[orphanPref]}
                   onClick={() => prefsStore.set({ [orphanPref]: !prefs[orphanPref] })}
-                  title={t('graph.orphans')}
+                  title={t(orphanLabel)}
                   type="button"
                 >
                   <Codicon name="circle-small" size="0.95rem" />

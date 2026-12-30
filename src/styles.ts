@@ -65,6 +65,7 @@ export const CSS = `
 .vc-graph { position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
 .vc-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 .vc-legend { position: absolute; left: 8px; top: 38px; display: flex; flex-wrap: wrap; gap: 2px 10px; max-width: 60%;
+  max-height: 40%; overflow-y: auto; align-content: flex-start;
   font-size: 0.6875rem; color: var(--vc-dim); }
 .vc-legend button { display: inline-flex; align-items: center; gap: 4px; padding: 0 2px; }
 .vc-legend button[data-off="true"] { opacity: 0.4; text-decoration: line-through; }
@@ -78,8 +79,13 @@ export const CSS = `
 .vc-key { position: absolute; right: 8px; bottom: 44px; display: flex; flex-direction: column; gap: 1px; color: var(--vc-dim);
   font-size: 0.6875rem; pointer-events: none; }
 .vc-key > span { display: flex; align-items: center; gap: 6px; justify-content: flex-start; }
-.vc-toolbar { position: absolute; left: 8px; right: 8px; top: 6px; display: flex; align-items: center; gap: 6px; }
-.vc-toolbar input { flex: 0 1 12rem; width: 12rem; min-width: 0; }
+.vc-toolbar { position: absolute; left: 8px; right: 8px; top: 6px; display: flex; align-items: center; gap: 6px;
+  overflow-x: auto; scrollbar-width: thin; }
+.vc-toolbar > * { flex-shrink: 0; }
+.vc-toolbar input { flex: 0 1 12rem; width: 12rem; min-width: 6rem; }
+.vc-recover { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 12px; pointer-events: none; }
+.vc-recover button { pointer-events: auto; }
 .vc-toggle { padding: 1px 6px; color: var(--vc-dim); }
 .vc-seg { display: inline-flex; border: 1px solid var(--vc-line); border-radius: 4px; overflow: hidden; font-size: 0.6875rem; }
 .vc-seg button { padding: 1px 8px; border-radius: 0; color: var(--vc-dim); }
