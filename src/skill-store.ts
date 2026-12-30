@@ -18,7 +18,7 @@ import {
   type SkillDoc,
   type SkillIndex
 } from './skills'
-import { readNote, scanVault } from './vault-fs'
+import { readNote, scanVault, type ScanWarning } from './vault-fs'
 
 /** Folder reads go to the app's main process and can run wide. */
 const FOLDER_CONCURRENCY = 8
@@ -43,6 +43,8 @@ export interface SkillLoad {
   docs: SkillDoc[]
   /** Skills the source listed whose text could not be read. */
   failed: number
+  /** Parts of a skills folder the scan did not cover, so skills may be missing. */
+  warnings: ScanWarning[]
 }
 
 export const SKILLS_UNAVAILABLE = 'unavailable'
@@ -154,7 +156,7 @@ export async function loadFromHermes(catalog: SkillCatalog, stale: Stale = never
     }
   }
 
-  return { collisions, docs, failed }
+  return { collisions, docs, failed, warnings: [] }
 }
 
 /** Every SKILL.md under a granted folder. Dot folders and dependency trees are not walked. */
@@ -183,7 +185,7 @@ export async function loadFromFolder(fs: VaultFs, root: string, stale: Stale = n
 
   const docs = found.filter((doc): doc is SkillDoc => doc !== null)
 
-  return { collisions: [], docs, failed: found.length - docs.length }
+  return { collisions: [], docs, failed: found.length - docs.length, warnings: scan.warnings }
 }
 
 export interface SkillState {
@@ -192,9 +194,10 @@ export interface SkillState {
   failed: number
   skills: SkillIndex[]
   status: 'error' | 'idle' | 'loading' | 'ready'
+  warnings: ScanWarning[]
 }
 
-const IDLE: SkillState = { collisions: [], failed: 0, skills: [], status: 'idle' }
+const IDLE: SkillState = { collisions: [], failed: 0, skills: [], status: 'idle', warnings: [] }
 
 /** Loads on first demand (nothing is read while only notes are shown) and again on request or a new skills folder. */
 export class SkillStore {
@@ -253,14 +256,14 @@ export class SkillStore {
     const stale = () => token !== this.token
 
     this.loadedRoot = root
-    this.patch({ collisions: [], failed: 0, skills: kept, status: 'loading' })
+    this.patch({ collisions: [], failed: 0, skills: kept, status: 'loading', warnings: [] })
 
     try {
       if (!root && !this.catalog) {
         throw new Error(SKILLS_UNAVAILABLE)
       }
 
-      const { collisions, docs, failed } = root
+      const { collisions, docs, failed, warnings } = root
         ? await loadFromFolder(this.fs, root, stale)
         : await loadFromHermes(this.catalog!, stale)
 
@@ -269,7 +272,8 @@ export class SkillStore {
           collisions: [...new Set([...collisions, ...skillCollisions(docs)])],
           failed,
           skills: indexSkills(docs),
-          status: 'ready'
+          status: 'ready',
+          warnings
         })
       }
     } catch (error) {
@@ -284,7 +288,7 @@ export class SkillStore {
 
         const code = message === NO_ACCESS ? NO_ACCESS : message
 
-        this.patch({ collisions: [], error: code, failed: 0, skills: root ? kept : [], status: 'error' })
+        this.patch({ collisions: [], error: code, failed: 0, skills: root ? kept : [], status: 'error', warnings: [] })
       }
     }
   }

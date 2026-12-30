@@ -41,14 +41,14 @@ describe('loadFromHermes', () => {
       list: async () => rows
     })
 
-    expect(await loadFromHermes(answering('memory'))).toEqual({ collisions: [], docs: [], failed: 1 })
+    expect(await loadFromHermes(answering('memory'))).toEqual({ collisions: [], docs: [], failed: 1, warnings: [] })
     expect((await loadFromHermes(answering('skill'))).docs).toHaveLength(1)
   })
 
   it('never requests a memory id', async () => {
     const catalog = catalogOf({}, [{ category: '', name: 'memory:user:0', path: '' }])
 
-    expect(await loadFromHermes(catalog)).toEqual({ collisions: [], docs: [], failed: 1 })
+    expect(await loadFromHermes(catalog)).toEqual({ collisions: [], docs: [], failed: 1, warnings: [] })
     expect(catalog.detail).not.toHaveBeenCalled()
   })
 })
@@ -124,6 +124,42 @@ describe('loadFromFolder', () => {
 
     expect(docs.map(doc => `${doc.category}|${doc.dir}`).sort()).toEqual(['mlops|deep', 'research|a', '|flat'].sort())
     expect(failed).toBe(0)
+  })
+})
+
+describe('incomplete scans', () => {
+  it('warns about a folder it cannot read instead of leaving it out silently', async () => {
+    const disk = new FakeDisk('C:\\skills', { 'ok/a/SKILL.md': skill('a'), 'denied/b/SKILL.md': skill('b') })
+    const bridge = {
+      ...disk.bridge,
+      readDir: async (dir: string) => (dir.endsWith('denied') ? { entries: [], error: NO_ACCESS } : disk.bridge.readDir(dir))
+    }
+    const { docs, warnings } = await loadFromFolder(bridge, disk.root)
+
+    expect(docs.map(doc => doc.dir)).toEqual(['a'])
+    expect(warnings).toEqual([{ kind: 'unreadable', path: 'denied' }])
+  })
+
+  it('lists no more than eight folders at once', async () => {
+    const disk = new FakeDisk(
+      'C:\\skills',
+      Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`c${i}/a/SKILL.md`, skill(`s${i}`)]))
+    )
+    let active = 0
+    let peak = 0
+    const bridge = {
+      ...disk.bridge,
+      readDir: async (dir: string) => {
+        peak = Math.max(peak, ++active)
+        await new Promise(resolve => setTimeout(resolve, 0))
+        active--
+
+        return disk.bridge.readDir(dir)
+      }
+    }
+
+    expect((await loadFromFolder(bridge, disk.root)).docs).toHaveLength(40)
+    expect(peak).toBe(8)
   })
 })
 

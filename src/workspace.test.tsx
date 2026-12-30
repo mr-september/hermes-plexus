@@ -346,6 +346,23 @@ describe('VaultWorkspace skills views', () => {
     expect(skills.get().status).toBe('idle')
   })
 
+  it('says the scan was incomplete beside a skill whose related skill is in the unreadable folder', async () => {
+    const skillsDisk = new FakeDisk('C:\\skills', {
+      'ok/a/SKILL.md': '---\nname: a\nrelated_skills: [b]\n---\n',
+      'denied/b/SKILL.md': '---\nname: b\n---\n'
+    })
+    const bridge = {
+      ...skillsDisk.bridge,
+      readDir: async (dir: string) =>
+        dir.endsWith('denied') ? { entries: [], error: 'EACCES' } : skillsDisk.bridge.readDir(dir)
+    }
+
+    prefs.set({ skillsRoot: skillsDisk.root, view: 'skills' })
+    render(<VaultWorkspace fs={disk.bridge} prefs={prefs} skills={new SkillStore(bridge, prefs, null)} store={store} />)
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(/unreadable or the scan was truncated.*denied \(unreadable\)/)
+  })
+
   it('says why skills are missing and keeps the view switch reachable', async () => {
     prefs.set({ view: 'skills' })
     render(<VaultWorkspace fs={disk.bridge} prefs={prefs} skills={new SkillStore(disk.bridge, prefs, null)} store={store} />)

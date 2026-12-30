@@ -39,7 +39,7 @@ const LAYOUTS: { label: string; mode: ClusterMode; title: string }[] = [
 
 const VIEWS: GraphViewMode[] = ['notes', 'skills', 'both']
 const VIEW_LABELS: Record<GraphViewMode, string> = { both: 'graph.viewBoth', notes: 'graph.viewNotes', skills: 'graph.viewSkills' }
-const NO_SKILLS = { collisions: [], error: undefined, failed: 0, skills: [], status: 'idle' as const }
+const NO_SKILLS = { collisions: [], error: undefined, failed: 0, skills: [], status: 'idle' as const, warnings: [] }
 const noSubscription = () => () => undefined
 const noSkills = () => NO_SKILLS
 
@@ -273,6 +273,9 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
             skillState.failed > 0 ? t('skills.failed', skillState.failed) : '',
             skillState.collisions.length
               ? t('skills.collisions', skillState.collisions.length, skillState.collisions.join(', '))
+              : '',
+            skillState.warnings.length
+              ? t('skills.incomplete', skillState.warnings.map(item => `${item.path || '/'} (${t(`skills.scan.${item.kind}`)})`).join(', '))
               : ''
           ].filter(Boolean)
   const skillProblem = skillProblems.join(' ')

@@ -30,9 +30,39 @@ export const MAX_DEPTH = 32
 /** Folder listings per scan; a loop that branches would otherwise grow exponentially. */
 export const MAX_FOLDERS = 10000
 
+/** Folder listings in flight at once: a wide tree must not send them all together. */
+export const LIST_CONCURRENCY = 8
+
+/** Runs at most `max` of the tasks handed to it at a time. */
+function limiter(max: number): <T>(task: () => Promise<T>) => Promise<T> {
+  const waiting: (() => void)[] = []
+  let active = 0
+
+  return async task => {
+    if (active < max) {
+      active++
+    } else {
+      // The finishing task hands its slot on, so `active` stays as it is.
+      await new Promise<void>(resolve => waiting.push(resolve))
+    }
+
+    try {
+      return await task()
+    } finally {
+      const next = waiting.shift()
+
+      if (next) {
+        next()
+      } else {
+        active--
+      }
+    }
+  }
+}
+
 /** Something the scan could not fully cover, so notes may be missing from the vault. */
 export interface ScanWarning {
-  kind: 'depth' | 'folders' | 'truncated'
+  kind: 'depth' | 'folders' | 'truncated' | 'unreadable'
   /** Vault-relative folder where it first happened ('' = the vault folder). */
   path: string
 }
@@ -49,6 +79,7 @@ export async function scanVault(
   const warnings: ScanWarning[] = []
   let failure: null | string = null
   let listings = 0
+  const list = limiter(LIST_CONCURRENCY)
 
   const warn = (kind: ScanWarning['kind'], dir: string) => {
     if (!warnings.some(item => item.kind === kind)) {
@@ -65,11 +96,13 @@ export async function scanVault(
       return warn('folders', dir)
     }
 
-    const { entries, error, truncated } = await fs.readDir(dir)
+    const { entries, error, truncated } = await list(() => fs.readDir(dir))
 
     if (error) {
       if (dir === root) {
         failure = error === NO_ACCESS ? NO_ACCESS : `Cannot read vault folder (${error})`
+      } else {
+        warn('unreadable', dir)
       }
 
       return

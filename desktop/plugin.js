@@ -628,6 +628,8 @@ var en = {
     error: (message) => `Could not load skills: ${message}`,
     failed: (count) => `${count} skill(s) could not be read and are not shown.`,
     noAccess: "Hermes has no access to the skills folder. Choose it again in Settings, or switch back to Hermes skills.",
+    incomplete: (where) => `Some folders were unreadable or the scan was truncated, so skills may be missing. First affected: ${where}.`,
+    scan: { depth: "too deeply nested", folders: "too many folders", truncated: "too many entries", unreadable: "unreadable" },
     none: "No skills found.",
     reload: "Reload skills",
     unavailable: "This Hermes Desktop build cannot list skills. Update Hermes, or choose a skills folder in Settings.",
@@ -671,6 +673,7 @@ var en = {
     dismiss: "Dismiss",
     folders: (path) => `Stopped after 10,000 folders near "${path || "/"}" (possible symlink loop). Some notes are not shown.`,
     truncated: (path) => `"${path || "/"}" has more entries than Hermes can list, so some notes are not shown.`,
+    unreadable: (path) => `Could not read "${path || "/"}", so notes inside are not shown.`,
     notFound: (name2) => `Note not found: ${name2}`,
     linksRewritten: (count, notes) => `Updated ${count} link(s) in ${notes} note(s).`,
     linksSkipped: (names) => `Could not update links in: ${names}`
@@ -767,6 +770,28 @@ var dirPath = (root, dirRel) => dirRel ? joinPath(root, dirRel.replace(/\//g, se
 var BAD_NAME = 'Names cannot be empty or contain \\ / : * ? " < > |';
 var MAX_DEPTH = 32;
 var MAX_FOLDERS = 1e4;
+var LIST_CONCURRENCY = 8;
+function limiter(max) {
+  const waiting = [];
+  let active = 0;
+  return async (task) => {
+    if (active < max) {
+      active++;
+    } else {
+      await new Promise((resolve) => waiting.push(resolve));
+    }
+    try {
+      return await task();
+    } finally {
+      const next = waiting.shift();
+      if (next) {
+        next();
+      } else {
+        active--;
+      }
+    }
+  };
+}
 async function scanVault(fs, root, hidden) {
   const skip = new Set(hidden.map((name2) => name2.toLowerCase()));
   const notes = [];
@@ -774,6 +799,7 @@ async function scanVault(fs, root, hidden) {
   const warnings = [];
   let failure = null;
   let listings = 0;
+  const list = limiter(LIST_CONCURRENCY);
   const warn = (kind, dir) => {
     if (!warnings.some((item) => item.kind === kind)) {
       warnings.push({ kind, path: relativeTo(root, dir) ?? "" });
@@ -786,10 +812,12 @@ async function scanVault(fs, root, hidden) {
     if (++listings > MAX_FOLDERS) {
       return warn("folders", dir);
     }
-    const { entries, error, truncated } = await fs.readDir(dir);
+    const { entries, error, truncated } = await list(() => fs.readDir(dir));
     if (error) {
       if (dir === root) {
         failure = error === NO_ACCESS ? NO_ACCESS : `Cannot read vault folder (${error})`;
+      } else {
+        warn("unreadable", dir);
       }
       return;
     }
@@ -3932,7 +3960,7 @@ async function loadFromHermes(catalog, stale = never) {
       failed++;
     }
   }
-  return { collisions, docs, failed };
+  return { collisions, docs, failed, warnings: [] };
 }
 async function loadFromFolder(fs, root, stale = never) {
   const scan = await scanVault(fs, root, EXCLUDED_SKILL_DIRS);
@@ -3951,9 +3979,9 @@ async function loadFromFolder(fs, root, stale = never) {
     }
   );
   const docs = found.filter((doc2) => doc2 !== null);
-  return { collisions: [], docs, failed: found.length - docs.length };
+  return { collisions: [], docs, failed: found.length - docs.length, warnings: scan.warnings };
 }
-var IDLE = { collisions: [], failed: 0, skills: [], status: "idle" };
+var IDLE = { collisions: [], failed: 0, skills: [], status: "idle", warnings: [] };
 var SkillStore = class {
   constructor(fs, prefs, catalog) {
     this.fs = fs;
@@ -4001,18 +4029,19 @@ var SkillStore = class {
     const token = ++this.token;
     const stale = () => token !== this.token;
     this.loadedRoot = root;
-    this.patch({ collisions: [], failed: 0, skills: kept, status: "loading" });
+    this.patch({ collisions: [], failed: 0, skills: kept, status: "loading", warnings: [] });
     try {
       if (!root && !this.catalog) {
         throw new Error(SKILLS_UNAVAILABLE);
       }
-      const { collisions, docs, failed } = root ? await loadFromFolder(this.fs, root, stale) : await loadFromHermes(this.catalog, stale);
+      const { collisions, docs, failed, warnings } = root ? await loadFromFolder(this.fs, root, stale) : await loadFromHermes(this.catalog, stale);
       if (!stale()) {
         this.patch({
           collisions: [.../* @__PURE__ */ new Set([...collisions, ...skillCollisions(docs)])],
           failed,
           skills: indexSkills(docs),
-          status: "ready"
+          status: "ready",
+          warnings
         });
       }
     } catch (error) {
@@ -4022,7 +4051,7 @@ var SkillStore = class {
           this.loadedRoot = null;
         }
         const code2 = message === NO_ACCESS ? NO_ACCESS : message;
-        this.patch({ collisions: [], error: code2, failed: 0, skills: root ? kept : [], status: "error" });
+        this.patch({ collisions: [], error: code2, failed: 0, skills: root ? kept : [], status: "error", warnings: [] });
       }
     }
   }
@@ -26663,7 +26692,7 @@ var LAYOUTS = [
 ];
 var VIEWS = ["notes", "skills", "both"];
 var VIEW_LABELS = { both: "graph.viewBoth", notes: "graph.viewNotes", skills: "graph.viewSkills" };
-var NO_SKILLS = { collisions: [], error: void 0, failed: 0, skills: [], status: "idle" };
+var NO_SKILLS = { collisions: [], error: void 0, failed: 0, skills: [], status: "idle", warnings: [] };
 var noSubscription = () => () => void 0;
 var noSkills = () => NO_SKILLS;
 var LABEL_NEXT = { always: "never", auto: "always", never: "auto" };
@@ -26814,7 +26843,8 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
     skillState.error === NO_ACCESS ? t2("skills.noAccess") : skillState.error === "unavailable" ? t2("skills.unavailable") : t2("skills.error", skillState.error)
   ] : [
     skillState.failed > 0 ? t2("skills.failed", skillState.failed) : "",
-    skillState.collisions.length ? t2("skills.collisions", skillState.collisions.length, skillState.collisions.join(", ")) : ""
+    skillState.collisions.length ? t2("skills.collisions", skillState.collisions.length, skillState.collisions.join(", ")) : "",
+    skillState.warnings.length ? t2("skills.incomplete", skillState.warnings.map((item) => `${item.path || "/"} (${t2(`skills.scan.${item.kind}`)})`).join(", ")) : ""
   ].filter(Boolean);
   const skillProblem = skillProblems.join(" ");
   return /* @__PURE__ */ jsxs7("div", { className: "vc-root", children: [

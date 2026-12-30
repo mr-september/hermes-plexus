@@ -107,6 +107,9 @@ export const en = {
     error: (message: string) => `Could not load skills: ${message}`,
     failed: (count: number) => `${count} skill(s) could not be read and are not shown.`,
     noAccess: 'Hermes has no access to the skills folder. Choose it again in Settings, or switch back to Hermes skills.',
+    incomplete: (where: string) =>
+      `Some folders were unreadable or the scan was truncated, so skills may be missing. First affected: ${where}.`,
+    scan: { depth: 'too deeply nested', folders: 'too many folders', truncated: 'too many entries', unreadable: 'unreadable' },
     none: 'No skills found.',
     reload: 'Reload skills',
     unavailable: 'This Hermes Desktop build cannot list skills. Update Hermes, or choose a skills folder in Settings.',
@@ -152,6 +155,7 @@ export const en = {
     folders: (path: string) =>
       `Stopped after 10,000 folders near "${path || '/'}" (possible symlink loop). Some notes are not shown.`,
     truncated: (path: string) => `"${path || '/'}" has more entries than Hermes can list, so some notes are not shown.`,
+    unreadable: (path: string) => `Could not read "${path || '/'}", so notes inside are not shown.`,
     notFound: (name: string) => `Note not found: ${name}`,
     linksRewritten: (count: number, notes: number) => `Updated ${count} link(s) in ${notes} note(s).`,
     linksSkipped: (names: string) => `Could not update links in: ${names}`
