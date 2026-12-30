@@ -12,7 +12,7 @@ import { coveringEntry, subtreeCount } from './hidden'
 import { PLUGIN_ID } from './i18n'
 import { clampToDisc, containAll, createSimulation, folderAnchors, type Offset, type SimLink, type SimNode } from './layout'
 import { folderHues, type GraphNode, radiusOf, type VaultGraph } from './model'
-import type { ClusterMode, LabelMode } from './prefs'
+import type { ClusterMode, LabelMode, PinSpot } from './prefs'
 import {
   buildGeometry,
   compartmentOf,
@@ -62,6 +62,10 @@ export interface GraphViewProps {
   /** Notes open in the note pane — drawn with a ring. */
   openRels: ReadonlySet<string>
   pinned: ReadonlySet<string>
+  /** Where pinned nodes are held in this layout. */
+  pinPositions?: Record<string, PinSpot>
+  /** Report where pinned nodes are now held. */
+  onPins?: (spots: Record<string, PinSpot>) => void
   positions: Record<string, [number, number]>
   /** The layout `positions` were saved under; absent for positions saved before it was recorded. */
   positionsMode?: 'folder' | 'none'
@@ -386,6 +390,20 @@ export function GraphView(props: GraphViewProps) {
     draw()
   }
 
+  const reportPins = () => {
+    const held = nodesRef.current.flatMap(node =>
+      live.current.pinned.has(node.id) && node.fx != null && node.fy != null ? [{ ...node, x: node.fx, y: node.fy }] : []
+    )
+
+    if (held.length) {
+      live.current.onPins?.(
+        nested
+          ? nestedOffsets(held, geometryRef.current)
+          : Object.fromEntries(held.map(node => [node.id, [Math.round(node.x), Math.round(node.y)]]))
+      )
+    }
+  }
+
   // (Re)build the simulation when the drawn graph, the clustering or the region geometry changes, keeping known positions.
   useEffect(() => {
     const previousLayout = layoutRef.current
@@ -401,6 +419,7 @@ export function GraphView(props: GraphViewProps) {
       graph,
       nestedPositions: live.current.nestedPositions ?? {},
       pinned: live.current.pinned,
+      pinnedAt: live.current.pinPositions,
       previous: sameMode ? previous : new Map(),
       previousGeometry: previousLayout?.geometry,
       saved: !nested && (savedMode === undefined || savedMode === cluster) ? live.current.positions : undefined
@@ -444,6 +463,16 @@ export function GraphView(props: GraphViewProps) {
         draw()
       })
       .on('end', () => {
+        // A node pinned in another layout had no place in this one until it settled.
+        for (const node of nodes) {
+          if (live.current.pinned.has(node.id) && node.fx == null) {
+            node.fx = node.x
+            node.fy = node.y
+          }
+        }
+
+        reportPins()
+
         if (!nested && (!fittedRef.current || refitRef.current)) {
           fittedRef.current = true
           refitRef.current = false
@@ -544,16 +573,34 @@ export function GraphView(props: GraphViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nested])
 
-  // Pinned nodes are held in place; unpinned ones are released. A pin target is always revalidated.
+  // A newly pinned node is held where it is; an unpinned one is released. Nodes already pinned are left to the
+  // seeding above, which knows whether their position means anything.
+  const pinnedRef = useRef(props.pinned)
+
   useEffect(() => {
+    const before = pinnedRef.current
+
+    if (before === props.pinned) {
+      return
+    }
+
+    pinnedRef.current = props.pinned
+
     for (const node of nodesRef.current) {
-      node.fx = props.pinned.has(node.id) ? node.x : null
-      node.fy = props.pinned.has(node.id) ? node.y : null
+      if (!props.pinned.has(node.id)) {
+        node.fx = null
+        node.fy = null
+      } else if (!before.has(node.id)) {
+        node.fx = node.x
+        node.fy = node.y
+      }
     }
 
     if (nested) {
       containAll(nodesRef.current, geometryRef.current)
     }
+
+    reportPins()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.pinned])
 
@@ -714,6 +761,7 @@ export function GraphView(props: GraphViewProps) {
     }
 
     simRef.current?.alphaTarget(0)
+    reportPins()
 
     if (!d.moved && !event.shiftKey) {
       onOpen(d.node.id)

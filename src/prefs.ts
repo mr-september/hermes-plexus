@@ -78,7 +78,12 @@ export interface VaultState {
   positionsMode?: Exclude<ClusterMode, 'nested'>
   /** Nodes pinned in place. */
   pinned: string[]
+  /** Where each pinned node is held, per layout (`view:cluster`), since a coordinate means nothing in another one. */
+  pinPositions: Record<string, Record<string, PinSpot>>
 }
+
+/** A pinned node's place: absolute in the free layouts, compartment-relative (`Offset`) in the nested one. */
+export type PinSpot = [number, number] | [string, number, number]
 
 export const EMPTY_VAULT_STATE: VaultState = {
   active: null,
@@ -86,6 +91,7 @@ export const EMPTY_VAULT_STATE: VaultState = {
   hiddenInGraph: [],
   nestedPositions: {},
   pinned: [],
+  pinPositions: {},
   positions: {},
   tabs: []
 }

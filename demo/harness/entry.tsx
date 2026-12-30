@@ -97,6 +97,7 @@ prefs.saveVault(ROOT, {
   hiddenInGraph: scene === 'hidden' ? ['Projects/Models', 'Research/Notes', 'Archive/2019'] : [],
   nestedPositions: {},
   pinned: [],
+  pinPositions: {},
   positions: {},
   tabs: open[scene] ?? []
 })

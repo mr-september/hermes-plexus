@@ -355,4 +355,13 @@ describe('hiding folders in the graph', () => {
     store.clearHiddenInGraph()
     expect(store.get().vault.hiddenInGraph).toEqual([])
   })
+
+  it('forgets a pin spot in every layout when the node is unpinned', async () => {
+    await ready()
+    store.togglePin('a')
+    store.setPinPositions('skills:folder', { a: [1, 2] })
+    store.setPinPositions('both:folder', { a: [3, 4] })
+    store.togglePin('a')
+    expect(store.get().vault.pinPositions).toEqual({ 'both:folder': {}, 'skills:folder': {} })
+  })
 })

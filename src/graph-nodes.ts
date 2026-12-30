@@ -5,7 +5,7 @@
 
 import { type Offset, fromOffset, type SimLink, type SimNode, seedInCompartment, toOffset } from './layout'
 import type { VaultGraph } from './model'
-import type { ClusterMode } from './prefs'
+import type { ClusterMode, PinSpot } from './prefs'
 import { type Compartment, compartmentOf, type Geometry, regionOfDir } from './regions'
 
 export interface SeedSpec {
@@ -17,6 +17,8 @@ export interface SeedSpec {
   /** Compartment-relative positions remembered for the nested layout. */
   nestedPositions: Record<string, Offset>
   pinned: ReadonlySet<string>
+  /** Where pinned nodes are held in this layout. */
+  pinnedAt?: Record<string, PinSpot>
   /** The live nodes and the layout they belong to, if the previous layout is the same mode (else positions are meaningless). */
   previous: ReadonlyMap<string, SimNode>
   previousGeometry: Geometry | undefined
@@ -27,10 +29,11 @@ export interface SeedSpec {
 /**
  * Nodes for `spec.graph`, each at the best position known: live (carried through a repack by compartment offset in
  * nested mode), else remembered, else seeded near its folder's anchor or inside its compartment. `restored` counts
- * the nodes that had one. Pinned notes are fixed where they start.
+ * the nodes that had one. A pinned node with a known position is fixed there; one with none is left to settle first,
+ * so it is never frozen at a random seed.
  */
 export function seedNodes(spec: SeedSpec): { nodes: SimNode[]; restored: number } {
-  const { anchors, cluster, geometry, graph, nestedPositions, pinned, previous, previousGeometry, saved } = spec
+  const { anchors, cluster, geometry, graph, nestedPositions, pinned, pinnedAt, previous, previousGeometry, saved } = spec
   const nested = cluster === 'nested'
   const perDir = new Map<string, number>()
 
@@ -48,12 +51,13 @@ export function seedNodes(spec: SeedSpec): { nodes: SimNode[]; restored: number 
 
     const comp = nested ? compartmentOf(geometry, node.dir) : undefined
     const old = previous.get(node.id)
+    const spot = pinned.has(node.id) ? pinnedAt?.[node.id] : undefined
     let known: undefined | { x: number; y: number }
 
     if (nested) {
       // Compartment-relative: carried through a repack by offset, then contained by the caller.
       const oldComp = old && previousGeometry ? compartmentOf(previousGeometry, old.dir) : undefined
-      const stored = nestedPositions[node.id]
+      const stored = spot?.length === 3 && spot[0] === node.dir ? spot : nestedPositions[node.id]
 
       if (comp && old && oldComp && old.dir === node.dir) {
         const [x, y] = fromOffset(comp, (old.x - oldComp.x) / oldComp.r, (old.y - oldComp.y) / oldComp.r)
@@ -66,6 +70,8 @@ export function seedNodes(spec: SeedSpec): { nodes: SimNode[]; restored: number 
       }
     } else if (old) {
       known = old
+    } else if (spot?.length === 2) {
+      known = { x: spot[0], y: spot[1] }
     } else if (saved?.[node.id]) {
       known = { x: saved[node.id]![0], y: saved[node.id]![1] }
     }
@@ -86,7 +92,7 @@ export function seedNodes(spec: SeedSpec): { nodes: SimNode[]; restored: number 
       seedInCompartment(placed, comp, index, perDir.get(node.dir) ?? 1)
     }
 
-    if (pinned.has(node.id)) {
+    if (known && pinned.has(node.id)) {
       placed.fx = placed.x
       placed.fy = placed.y
     }

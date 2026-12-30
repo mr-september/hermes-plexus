@@ -24,7 +24,7 @@ import {
   type VaultGraph,
   type VaultNote
 } from './model'
-import { EMPTY_VAULT_STATE, type PrefsStore, type VaultState } from './prefs'
+import { EMPTY_VAULT_STATE, type PinSpot, type PrefsStore, type VaultState } from './prefs'
 import {
   BAD_NAME,
   createNote,
@@ -828,9 +828,33 @@ export class VaultStore {
   }
 
   togglePin(rel: string): void {
-    const { pinned } = this.state.vault
+    const { pinned, pinPositions } = this.state.vault
 
-    this.updateVault({ pinned: pinned.includes(rel) ? pinned.filter(item => item !== rel) : [...pinned, rel] })
+    if (!pinned.includes(rel)) {
+      this.updateVault({ pinned: [...pinned, rel] })
+
+      return
+    }
+
+    // Unpinning forgets the node's place in every layout.
+    this.updateVault({
+      pinned: pinned.filter(item => item !== rel),
+      pinPositions: Object.fromEntries(
+        Object.entries(pinPositions).map(([layout, spots]) => [
+          layout,
+          Object.fromEntries(Object.entries(spots).filter(([id]) => id !== rel))
+        ])
+      )
+    })
+  }
+
+  /** Remember where the pinned nodes of one layout are held (merged; nodes not drawn keep theirs). */
+  setPinPositions(layout: string, spots: Record<string, PinSpot>): void {
+    const saved = this.state.vault.pinPositions[layout] ?? {}
+
+    if (Object.entries(spots).some(([id, spot]) => saved[id]?.join() !== spot.join())) {
+      this.updateVault({ pinPositions: { ...this.state.vault.pinPositions, [layout]: { ...saved, ...spots } } })
+    }
   }
 
   /** Legend chips: hide the folder, or remove exactly its entry if it is already one. */
@@ -858,8 +882,9 @@ export class VaultStore {
     this.updateVault({ hiddenInGraph: showPath(this.state.vault.hiddenInGraph, path) })
   }
 
-  clearHiddenInGraph(): void {
-    this.updateVault({ hiddenInGraph: [] })
+  /** Remove the given entries (all of them by default): a view clears only the ones it lists. */
+  clearHiddenInGraph(paths?: ReadonlySet<string>): void {
+    this.updateVault({ hiddenInGraph: paths ? this.state.vault.hiddenInGraph.filter(entry => !paths.has(entry)) : [] })
   }
 
   /**

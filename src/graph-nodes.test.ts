@@ -31,6 +31,15 @@ describe('seedNodes', () => {
     expect(nodes[2]!.x).not.toBe(0)
   })
 
+  it('holds a pinned note at this layout\'s spot, and leaves one with no known place to settle first', () => {
+    const pinned = new Set(['A/a.md', 'A/b.md'])
+    const { nodes } = seedNodes({ ...base, pinned, pinnedAt: { 'A/b.md': [3, 4] }, saved: { 'A/b.md': [7, 8] } })
+    const byId = new Map(nodes.map(n => [n.id, n]))
+
+    expect(byId.get('A/b.md')).toMatchObject({ fx: 3, fy: 4, x: 3, y: 4 })
+    expect(byId.get('A/a.md')!.fx).toBeUndefined()
+  })
+
   it('fixes a pinned note where it starts', () => {
     const { nodes } = seedNodes({ ...base, pinned: new Set(['A/b.md']), saved: { 'A/b.md': [7, 8] } })
 

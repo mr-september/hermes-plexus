@@ -9,6 +9,7 @@ import { VaultWorkspace } from './workspace'
 
 /** The focus ids handed to the graph, which paints them on a canvas the DOM cannot inspect. */
 const selections = vi.hoisted((): (null | string)[] => [])
+const graphProps = vi.hoisted((): Record<string, any>[] => [])
 
 vi.mock('./graph-view', async importOriginal => {
   const actual = await importOriginal<typeof import('./graph-view')>()
@@ -17,6 +18,7 @@ vi.mock('./graph-view', async importOriginal => {
     ...actual,
     GraphView: (props: Parameters<typeof actual.GraphView>[0]) => {
       selections.push(props.selected)
+      graphProps.push(props)
 
       return <actual.GraphView {...props} />
     }
@@ -295,6 +297,35 @@ describe('VaultWorkspace skills views', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Notes' }))
     await screen.findByText('2 notes · 1 links')
     expect(screen.queryByRole('button', { name: 'research' })).toBeNull()
+  })
+
+  it('clears only the hidden entries the view lists', async () => {
+    render(<VaultWorkspace fs={disk.bridge} prefs={prefs} skills={skillStore()} store={store} />)
+    await screen.findByText('2 notes · 1 links')
+    store.hideInGraph('Concepts')
+    store.hideInGraph('skill:research')
+    store.hideInGraph('skill:other/deep')
+    fireEvent.click(screen.getByRole('radio', { name: 'Skills' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show all' }))
+    expect(store.get().vault.hiddenInGraph).toEqual(['Concepts'])
+  })
+
+  it('holds a skill pinned in the skills view at the same spot after switching away and back', async () => {
+    prefs.set({ view: 'skills' })
+    render(<VaultWorkspace fs={disk.bridge} prefs={prefs} skills={skillStore()} store={store} />)
+    await screen.findByText(/^1 skills/)
+    store.togglePin('skill:research/scan')
+
+    await waitFor(() => expect(store.get().vault.pinPositions['skills:folder']?.['skill:research/scan']).toBeDefined())
+
+    const spot = store.get().vault.pinPositions['skills:folder']!['skill:research/scan']
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Notes' }))
+    await screen.findByText('2 notes · 1 links')
+    fireEvent.click(screen.getByRole('radio', { name: 'Skills' }))
+    await screen.findByText(/^1 skills/)
+
+    expect(graphProps.at(-1)!.pinPositions['skill:research/scan']).toEqual(spot)
   })
 
   it('does not focus the graph on an open note that the view does not draw', async () => {

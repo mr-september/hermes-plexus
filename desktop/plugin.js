@@ -704,6 +704,7 @@ var EMPTY_VAULT_STATE = {
   hiddenInGraph: [],
   nestedPositions: {},
   pinned: [],
+  pinPositions: {},
   positions: {},
   tabs: []
 };
@@ -4614,8 +4615,27 @@ var VaultStore = class {
     this.persist();
   }
   togglePin(rel) {
-    const { pinned } = this.state.vault;
-    this.updateVault({ pinned: pinned.includes(rel) ? pinned.filter((item) => item !== rel) : [...pinned, rel] });
+    const { pinned, pinPositions } = this.state.vault;
+    if (!pinned.includes(rel)) {
+      this.updateVault({ pinned: [...pinned, rel] });
+      return;
+    }
+    this.updateVault({
+      pinned: pinned.filter((item) => item !== rel),
+      pinPositions: Object.fromEntries(
+        Object.entries(pinPositions).map(([layout, spots]) => [
+          layout,
+          Object.fromEntries(Object.entries(spots).filter(([id]) => id !== rel))
+        ])
+      )
+    });
+  }
+  /** Remember where the pinned nodes of one layout are held (merged; nodes not drawn keep theirs). */
+  setPinPositions(layout, spots) {
+    const saved = this.state.vault.pinPositions[layout] ?? {};
+    if (Object.entries(spots).some(([id, spot]) => saved[id]?.join() !== spot.join())) {
+      this.updateVault({ pinPositions: { ...this.state.vault.pinPositions, [layout]: { ...saved, ...spots } } });
+    }
   }
   /** Legend chips: hide the folder, or remove exactly its entry if it is already one. */
   toggleFolderInGraph(folder) {
@@ -4637,8 +4657,9 @@ var VaultStore = class {
   showInGraph(path) {
     this.updateVault({ hiddenInGraph: showPath(this.state.vault.hiddenInGraph, path) });
   }
-  clearHiddenInGraph() {
-    this.updateVault({ hiddenInGraph: [] });
+  /** Remove the given entries (all of them by default): a view clears only the ones it lists. */
+  clearHiddenInGraph(paths) {
+    this.updateVault({ hiddenInGraph: paths ? this.state.vault.hiddenInGraph.filter((entry) => !paths.has(entry)) : [] });
   }
   /**
    * Remember settled absolute positions of the folder/none layouts; merged, so a local graph does not erase
@@ -6708,7 +6729,7 @@ function createSimulation(nodes, links, { cluster, folders, geometry }, alpha) {
 
 // src/graph-nodes.ts
 function seedNodes(spec) {
-  const { anchors, cluster, geometry, graph, nestedPositions, pinned, previous, previousGeometry, saved } = spec;
+  const { anchors, cluster, geometry, graph, nestedPositions, pinned, pinnedAt, previous, previousGeometry, saved } = spec;
   const nested = cluster === "nested";
   const perDir = /* @__PURE__ */ new Map();
   for (const node of graph.nodes) {
@@ -6721,10 +6742,11 @@ function seedNodes(spec) {
     seen.set(node.dir, index2 + 1);
     const comp = nested ? compartmentOf(geometry, node.dir) : void 0;
     const old = previous.get(node.id);
+    const spot = pinned.has(node.id) ? pinnedAt?.[node.id] : void 0;
     let known;
     if (nested) {
       const oldComp = old && previousGeometry ? compartmentOf(previousGeometry, old.dir) : void 0;
-      const stored = nestedPositions[node.id];
+      const stored = spot?.length === 3 && spot[0] === node.dir ? spot : nestedPositions[node.id];
       if (comp && old && oldComp && old.dir === node.dir) {
         const [x3, y3] = fromOffset(comp, (old.x - oldComp.x) / oldComp.r, (old.y - oldComp.y) / oldComp.r);
         known = { x: x3, y: y3 };
@@ -6734,6 +6756,8 @@ function seedNodes(spec) {
       }
     } else if (old) {
       known = old;
+    } else if (spot?.length === 2) {
+      known = { x: spot[0], y: spot[1] };
     } else if (saved?.[node.id]) {
       known = { x: saved[node.id][0], y: saved[node.id][1] };
     }
@@ -6749,7 +6773,7 @@ function seedNodes(spec) {
     if (comp && !known) {
       seedInCompartment(placed, comp, index2, perDir.get(node.dir) ?? 1);
     }
-    if (pinned.has(node.id)) {
+    if (known && pinned.has(node.id)) {
       placed.fx = placed.x;
       placed.fy = placed.y;
     }
@@ -7376,6 +7400,16 @@ function GraphView(props) {
     viewRef.current = { k, x: w / 2 - (minX + maxX) / 2 * k, y: h / 2 - (minY + maxY) / 2 * k };
     draw();
   };
+  const reportPins = () => {
+    const held = nodesRef.current.flatMap(
+      (node) => live.current.pinned.has(node.id) && node.fx != null && node.fy != null ? [{ ...node, x: node.fx, y: node.fy }] : []
+    );
+    if (held.length) {
+      live.current.onPins?.(
+        nested ? nestedOffsets(held, geometryRef.current) : Object.fromEntries(held.map((node) => [node.id, [Math.round(node.x), Math.round(node.y)]]))
+      );
+    }
+  };
   useEffect3(() => {
     const previousLayout = layoutRef.current;
     const sameMode = previousLayout?.mode === cluster;
@@ -7388,6 +7422,7 @@ function GraphView(props) {
       graph,
       nestedPositions: live.current.nestedPositions ?? {},
       pinned: live.current.pinned,
+      pinnedAt: live.current.pinPositions,
       previous: sameMode ? previous : /* @__PURE__ */ new Map(),
       previousGeometry: previousLayout?.geometry,
       saved: !nested && (savedMode === void 0 || savedMode === cluster) ? live.current.positions : void 0
@@ -7412,6 +7447,13 @@ function GraphView(props) {
       }
       draw();
     }).on("end", () => {
+      for (const node of nodes) {
+        if (live.current.pinned.has(node.id) && node.fx == null) {
+          node.fx = node.x;
+          node.fy = node.y;
+        }
+      }
+      reportPins();
       if (!nested && (!fittedRef.current || refitRef.current)) {
         fittedRef.current = true;
         refitRef.current = false;
@@ -7486,14 +7528,26 @@ function GraphView(props) {
       cancelAnimationFrame(animRef.current);
     };
   }, [nested]);
+  const pinnedRef = useRef3(props.pinned);
   useEffect3(() => {
+    const before = pinnedRef.current;
+    if (before === props.pinned) {
+      return;
+    }
+    pinnedRef.current = props.pinned;
     for (const node of nodesRef.current) {
-      node.fx = props.pinned.has(node.id) ? node.x : null;
-      node.fy = props.pinned.has(node.id) ? node.y : null;
+      if (!props.pinned.has(node.id)) {
+        node.fx = null;
+        node.fy = null;
+      } else if (!before.has(node.id)) {
+        node.fx = node.x;
+        node.fy = node.y;
+      }
     }
     if (nested) {
       containAll(nodesRef.current, geometryRef.current);
     }
+    reportPins();
   }, [props.pinned]);
   useEffect3(() => {
     const id = requestAnimationFrame(draw);
@@ -7602,6 +7656,7 @@ function GraphView(props) {
       d.node.fy = null;
     }
     simRef.current?.alphaTarget(0);
+    reportPins();
     if (!d.moved && !event.shiftKey) {
       onOpen(d.node.id);
     }
@@ -26752,6 +26807,7 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
     () => view === "notes" ? vault.positions : Object.fromEntries(vault.pinned.flatMap((id) => vault.positions[id] ? [[id, vault.positions[id]]] : [])),
     [vault.pinned, vault.positions, view]
   );
+  const layout = `${view}:${prefs.cluster}`;
   const getTitles = useCallback(() => store.get().notes.map((note) => noteTitle(note.rel)), [store]);
   const resolveAsset = useMemo5(() => assetResolver(state.assets.map((asset) => asset.rel)), [state.assets]);
   const resolveNote = useMemo5(() => linkResolver(notes.map((note) => note.rel)), [notes]);
@@ -26935,7 +26991,7 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
                     entries: [...hiddenInGraph],
                     legendFolders,
                     nodes: viewGraph.nodes,
-                    onClear: () => store.clearHiddenInGraph(),
+                    onClear: () => store.clearHiddenInGraph(hiddenInGraph),
                     onShow: (path) => store.showInGraph(path)
                   }
                 )
@@ -26949,7 +27005,7 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
                   hiddenFolders: hiddenInGraph,
                   labels: prefs.labels,
                   legendFolders,
-                  onClearHidden: () => store.clearHiddenInGraph(),
+                  onClearHidden: () => store.clearHiddenInGraph(hiddenInGraph),
                   onHidePath: (path) => store.hideInGraph(path),
                   onOpen: openRel,
                   onShowPath: (path) => store.showInGraph(path),
@@ -26959,7 +27015,9 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
                   onToggleFolder: (folder) => store.toggleFolderInGraph(folder),
                   onTogglePin: (rel) => store.togglePin(rel),
                   openRels,
+                  onPins: (spots) => store.setPinPositions(layout, spots),
                   pinned,
+                  pinPositions: vault.pinPositions[layout],
                   positions: viewPositions,
                   positionsMode: view === "notes" ? vault.positionsMode : void 0,
                   search,

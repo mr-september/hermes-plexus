@@ -131,6 +131,8 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
     [vault.pinned, vault.positions, view]
   )
 
+  const layout = `${view}:${prefs.cluster}`
+
   const getTitles = useCallback(() => store.get().notes.map(note => noteTitle(note.rel)), [store])
 
   const resolveAsset = useMemo(() => assetResolver(state.assets.map(asset => asset.rel)), [state.assets])
@@ -387,7 +389,7 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
                   entries={[...hiddenInGraph]}
                   legendFolders={legendFolders}
                   nodes={viewGraph.nodes}
-                  onClear={() => store.clearHiddenInGraph()}
+                  onClear={() => store.clearHiddenInGraph(hiddenInGraph)}
                   onShow={path => store.showInGraph(path)}
                 />
               </div>
@@ -401,7 +403,7 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
                 hiddenFolders={hiddenInGraph}
                 labels={prefs.labels}
                 legendFolders={legendFolders}
-                onClearHidden={() => store.clearHiddenInGraph()}
+                onClearHidden={() => store.clearHiddenInGraph(hiddenInGraph)}
                 onHidePath={path => store.hideInGraph(path)}
                 onOpen={openRel}
                 onShowPath={path => store.showInGraph(path)}
@@ -411,7 +413,9 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
                 onToggleFolder={folder => store.toggleFolderInGraph(folder)}
                 onTogglePin={rel => store.togglePin(rel)}
                 openRels={openRels}
+                onPins={spots => store.setPinPositions(layout, spots)}
                 pinned={pinned}
+                pinPositions={vault.pinPositions[layout]}
                 positions={viewPositions}
                 positionsMode={view === 'notes' ? vault.positionsMode : undefined}
                 search={search}
