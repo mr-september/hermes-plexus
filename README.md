@@ -76,7 +76,7 @@ The **Notes / Skills / Both** switch above the graph chooses what is drawn. **No
 
 ### Frontmatter
 
-Plexus reads these from each `SKILL.md`. Malformed YAML falls back to `key: value` lines.
+Plexus reads these from each `SKILL.md`. Malformed YAML falls back to unindented `key: value` lines.
 
 | Field | Also read from | Form |
 | --- | --- | --- |

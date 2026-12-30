@@ -60,7 +60,7 @@ describe('parseSkill', () => {
   })
 
   it('falls back to key: value lines on malformed YAML instead of throwing', () => {
-    const skill = parseSkill(doc('a', 'description: broken: "yaml\nrelated_skills: [b, c]\n  tags: x'))
+    const skill = parseSkill(doc('a', 'description: broken: "yaml\nrelated_skills: [b, c]\ntags: x'))
 
     expect(skill.name).toBe('a')
     expect(skill.related).toEqual(['b', 'c'])
@@ -72,6 +72,39 @@ describe('parseSkill', () => {
     expect(parseSkill({ category: 'c', dir: 'd', text: '\uFEFF---\r\nname: e\r\n---\r\nbody' }).name).toBe('e')
     expect(parseSkill(doc('a', 'related_skills: {x: 1}\ntags: 5\nmetadata: text')).related).toEqual([])
     expect(parseSkill({ category: 'c', dir: 'd', text: '---\n- just\n- a list\n---\n' }).name).toBe('d')
+  })
+
+  it('does not let the fallback promote fields from indented lines', () => {
+    const skill = parseSkill(
+      doc('a', 'broken: "yaml\nexample:\n  name: other\n  related_skills: [b]\n  metadata: x\n  tags: y')
+    )
+
+    expect(skill).toMatchObject({ name: 'a', related: [], tags: [] })
+  })
+
+  it.each([
+    ['adjacent fences', '---\n---\n[[lost]]\n---\n[[kept]]'],
+    ['a header', '---\nname: x\n---\n[[lost]]\n---\n[[kept]]'],
+    ['CRLF fences', '---\r\n---\r\n[[lost]]\r\n---\r\n[[kept]]']
+  ])('ends the frontmatter at the first closing fence after %s', (_case, text) => {
+    expect(parseSkill({ category: 'c', dir: 'd', text }).links).toEqual(['lost', 'kept'])
+  })
+
+  it('masks indented fences, up to three spaces', () => {
+    const body = '  ~~~\n[[a]]\n  ~~~\n   ```md\n[[b]]\n   ```\n[[c]]'
+
+    expect(parseSkill(doc('a', '', body)).links).toEqual(['c'])
+  })
+
+  it('stringifies scalars as upstream does, keeping dates as written', () => {
+    const skill = parseSkill({
+      category: 'c',
+      dir: 'd',
+      text: md('name: 2024-01-02\ndescription: true\nrelated_skills: [2024-03-04, false, 7]')
+    })
+
+    expect(skill).toMatchObject({ description: 'True', name: '2024-01-02', related: ['2024-03-04', 'False', '7'] })
+    expect(parseSkill({ category: 'c', dir: 'd', text: md('name: false') }).name).toBe('d')
   })
 
   it('takes wikilinks from the body but not from code', () => {

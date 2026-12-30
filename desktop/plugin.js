@@ -56,12 +56,12 @@ function fileRef(path) {
 var noteTitle = (rel) => (rel.split("/").pop() ?? rel).replace(/\.md$/i, "");
 var noteFolder = (rel) => rel.includes("/") ? rel.slice(0, rel.indexOf("/")) : "";
 var parentDir = (rel) => rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
-var FENCE = /^(```|~~~)[\s\S]*?^\1[^\n]*$/gm;
+var FENCE = /^ {0,3}(```|~~~)[\s\S]*?^ {0,3}\1[^\n]*$/gm;
 var INLINE_CODE = /`[^`\n]*`/g;
-function codeRanges(text) {
+function codeRanges(text2) {
   const ranges = [];
   for (const re of [FENCE, INLINE_CODE]) {
-    for (const match of text.matchAll(re)) {
+    for (const match of text2.matchAll(re)) {
       ranges.push([match.index, match.index + match[0].length]);
     }
   }
@@ -69,10 +69,10 @@ function codeRanges(text) {
 }
 var inRanges = (ranges, at) => ranges.some(([from, to]) => at >= from && at < to);
 var WIKILINK = /(!?)\[\[([^\]|#\n]+)((?:#[^\]|\n]*)?)((?:\|[^\]\n]*)?)\]\]/g;
-function extractWikilinks(text) {
-  const code2 = codeRanges(text);
+function extractWikilinks(text2) {
+  const code2 = codeRanges(text2);
   const targets = [];
-  for (const match of text.matchAll(WIKILINK)) {
+  for (const match of text2.matchAll(WIKILINK)) {
     const target = match[2].trim();
     if (target && !inRanges(code2, match.index)) {
       targets.push(target);
@@ -80,10 +80,10 @@ function extractWikilinks(text) {
   }
   return targets;
 }
-function rewriteWikilinks(text, map2) {
-  const code2 = codeRanges(text);
+function rewriteWikilinks(text2, map2) {
+  const code2 = codeRanges(text2);
   let count = 0;
-  const out = text.replace(
+  const out = text2.replace(
     WIKILINK,
     (whole, bang, target, heading2, alias, offset) => {
       if (inRanges(code2, offset)) {
@@ -131,10 +131,10 @@ function retargetLinks(oldRel, newRel, resolveBefore) {
 }
 var FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 var INLINE_TAG = /(?:^|[\s(])#([A-Za-z][\w/-]*)/g;
-var stripFrontmatter = (text) => text.replace(FRONTMATTER, "");
+var stripFrontmatter = (text2) => text2.replace(FRONTMATTER, "");
 var cleanTag = (raw) => raw.trim().replace(/^#|^["']|["']$/g, "");
-function frontmatterTags(text) {
-  const block = FRONTMATTER.exec(text)?.[1];
+function frontmatterTags(text2) {
+  const block = FRONTMATTER.exec(text2)?.[1];
   if (!block) {
     return [];
   }
@@ -160,10 +160,10 @@ function frontmatterTags(text) {
   }
   return tags2.filter(Boolean);
 }
-function extractTags(text) {
-  const body = stripFrontmatter(text);
+function extractTags(text2) {
+  const body = stripFrontmatter(text2);
   const code2 = codeRanges(body);
-  const tags2 = new Set(frontmatterTags(text).map((tag) => tag.toLowerCase()));
+  const tags2 = new Set(frontmatterTags(text2).map((tag) => tag.toLowerCase()));
   for (const match of body.matchAll(INLINE_TAG)) {
     if (!inRanges(code2, match.index)) {
       tags2.add(match[1].toLowerCase());
@@ -171,10 +171,10 @@ function extractTags(text) {
   }
   return [...tags2];
 }
-var indexNote = (rel, text) => ({
-  links: extractWikilinks(text),
+var indexNote = (rel, text2) => ({
+  links: extractWikilinks(text2),
   rel,
-  tags: extractTags(text)
+  tags: extractTags(text2)
 });
 function buildGraph(notes) {
   const resolve = linkResolver(notes.map((note) => note.rel));
@@ -269,8 +269,8 @@ function folderHues(folders) {
     sorted.map((folder, index2) => [folder, Math.round((205 + index2 * 360 / Math.max(sorted.length, 1)) % 360)])
   );
 }
-function wikilinksToMarkdown(text) {
-  return text.replace(WIKILINK, (_whole, bang, target, heading2, alias) => {
+function wikilinksToMarkdown(text2) {
+  return text2.replace(WIKILINK, (_whole, bang, target, heading2, alias) => {
     const label = alias.slice(1).trim() || target.trim();
     return `${bang ? "\u21AA " : ""}[${label}](#vault/${encodeURIComponent(target.trim() + heading2.trim())})`;
   });
@@ -280,8 +280,8 @@ function parseLinkTarget(raw) {
   return at < 0 ? { anchor: null, note: raw.trim() } : { anchor: raw.slice(at + 1).trim() || null, note: raw.slice(0, at).trim() };
 }
 var normalizeHeading = (value) => value.replace(/[*_`~[\]]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
-function findAnchorLine(text, anchor) {
-  const lines = text.split("\n");
+function findAnchorLine(text2, anchor) {
+  const lines = text2.split("\n");
   if (anchor.startsWith("^")) {
     const id = anchor.slice(1).trim();
     return lines.findIndex((line) => new RegExp(`\\^${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`).test(line));
@@ -304,15 +304,15 @@ function findAnchorLine(text, anchor) {
     return heading2 !== null && normalizeHeading(heading2[1]) === wanted;
   });
 }
-function sectionOf(text, anchor) {
+function sectionOf(text2, anchor) {
   if (!anchor) {
-    return text;
+    return text2;
   }
-  const at = findAnchorLine(text, anchor);
+  const at = findAnchorLine(text2, anchor);
   if (at < 0) {
-    return text;
+    return text2;
   }
-  const lines = text.split("\n");
+  const lines = text2.split("\n");
   if (anchor.startsWith("^")) {
     return lines[at].replace(/\s*\^[\w-]+\s*$/, "");
   }
@@ -331,30 +331,30 @@ var REMOTE_IMAGE = /^(?:https?:)?\/\//i;
 var REF_IMAGE = /!\[([^\]\n]*)\]\[([^\]\n]*)\]/g;
 var REF_DEFINITION = /^ {0,3}\[([^\]\n]+)\]:[ \t]*<?([^\s>]+)/gm;
 var RAW_TAG = /<(?!\/?(?:br|kbd|sub|sup|b|i|u|em|strong|mark|details|summary)\s*\/?>)(?=\/?[a-z][\w-]*[\s/>])/gi;
-function inlineRemoteRefs(text) {
+function inlineRemoteRefs(text2) {
   const defs = /* @__PURE__ */ new Map();
-  for (const match of text.matchAll(REF_DEFINITION)) {
+  for (const match of text2.matchAll(REF_DEFINITION)) {
     defs.set(match[1].trim().toLowerCase(), match[2]);
   }
   if (!defs.size) {
-    return text;
+    return text2;
   }
-  const code2 = codeRanges(text);
-  return text.replace(REF_IMAGE, (whole, alt, ref, offset) => {
+  const code2 = codeRanges(text2);
+  return text2.replace(REF_IMAGE, (whole, alt, ref, offset) => {
     const url = defs.get((ref || alt).trim().toLowerCase());
     return url && REMOTE_IMAGE.test(url) && !inRanges(code2, offset) ? `![${alt}](${url})` : whole;
   });
 }
-function withoutRawHtml(text) {
-  const code2 = codeRanges(text);
-  return text.replace(RAW_TAG, (whole, offset) => inRanges(code2, offset) ? whole : "&lt;");
+function withoutRawHtml(text2) {
+  const code2 = codeRanges(text2);
+  return text2.replace(RAW_TAG, (whole, offset) => inRanges(code2, offset) ? whole : "&lt;");
 }
 function splitPreview(source) {
-  const text = inlineRemoteRefs(source);
-  const code2 = codeRanges(text);
+  const text2 = inlineRemoteRefs(source);
+  const code2 = codeRanges(text2);
   const out = [];
   let cursor = 0;
-  for (const match of text.matchAll(EMBED)) {
+  for (const match of text2.matchAll(EMBED)) {
     const start = match.index;
     const wiki = match[1] !== void 0;
     const raw = wiki ? "" : match[5].trim().replace(/\s+"[^"]*"$/, "");
@@ -364,7 +364,7 @@ function splitPreview(source) {
       continue;
     }
     if (start > cursor) {
-      out.push({ kind: "md", text: text.slice(cursor, start) });
+      out.push({ kind: "md", text: text2.slice(cursor, start) });
     }
     if (remote) {
       out.push({ alt: match[4], kind: "remote", url: raw });
@@ -381,8 +381,8 @@ function splitPreview(source) {
     }
     cursor = start + match[0].length;
   }
-  if (cursor < text.length) {
-    out.push({ kind: "md", text: text.slice(cursor) });
+  if (cursor < text2.length) {
+    out.push({ kind: "md", text: text2.slice(cursor) });
   }
   return out;
 }
@@ -648,7 +648,7 @@ var en = {
     nestedNameHint: "Name (Folder/Name also works)",
     newNote: "New note",
     newNoteHere: "New note here",
-    pathCopied: (text) => `Path copied: ${text}`,
+    pathCopied: (text2) => `Path copied: ${text2}`,
     rescan: "Rescan vault",
     showArchive: "Show skipped folders",
     trash: "Move to trash"
@@ -859,7 +859,7 @@ async function readNote(fs, path) {
     return fail(error);
   }
 }
-async function writeNote(fs, path, text, base2) {
+async function writeNote(fs, path, text2, base2) {
   try {
     if (base2 !== null) {
       const current = await readNote(fs, path);
@@ -867,7 +867,7 @@ async function writeNote(fs, path, text, base2) {
         return { conflict: true, error: "Changed on disk since it was opened", ok: false };
       }
     }
-    await fs.writeTextFile(path, text);
+    await fs.writeTextFile(path, text2);
     return { ok: true };
   } catch (error) {
     return fail(error);
@@ -3650,6 +3650,7 @@ function renamed(from, to) {
     throw new Error("Function yaml." + from + " is removed in js-yaml 4. Use yaml." + to + " instead, which is now safe by default.");
   };
 }
+var CORE_SCHEMA = core;
 var load = loader.load;
 var loadAll = loader.loadAll;
 var dump = dumper.dump;
@@ -3662,22 +3663,22 @@ var SKILL_PREFIX = "skill:";
 var EXCLUDED_SKILL_DIRS = [".archive", ".curator_backups", ".hub", ".locks", "node_modules", "venv", "site-packages", "__pycache__"];
 var isExcludedSkillPath = (path) => normalizeSlashes(path).split("/").some((part) => EXCLUDED_SKILL_DIRS.includes(part.toLowerCase()));
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-var FRONTMATTER2 = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
-function parseSkillFrontmatter(text) {
-  const clean = text.replace(/^\uFEFF/, "");
+var FRONTMATTER2 = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)??---[ \t]*(?:\r?\n|$)/;
+function parseSkillFrontmatter(text2) {
+  const clean = text2.replace(/^\uFEFF/, "");
   const match = FRONTMATTER2.exec(clean);
   if (!match) {
     return { body: clean, fields: {} };
   }
   const body = clean.slice(match[0].length);
   try {
-    const parsed = load(match[1]);
+    const parsed = load(match[1] ?? "", { schema: CORE_SCHEMA });
     return { body, fields: isRecord(parsed) ? parsed : {} };
   } catch {
     const fields = {};
-    for (const line of match[1].split(/\r?\n/)) {
+    for (const line of (match[1] ?? "").split(/\r?\n/)) {
       const at = line.indexOf(":");
-      if (at >= 0) {
+      if (at >= 0 && !/^\s/.test(line)) {
         fields[line.slice(0, at).trim()] = line.slice(at + 1).trim();
       }
     }
@@ -3695,9 +3696,10 @@ function field(fields, key) {
 }
 function stringList(raw) {
   const items = typeof raw === "string" ? raw.replace(/^\[|\]$/g, "").split(",") : Array.isArray(raw) ? raw : [];
-  return items.filter((item) => typeof item === "string" || typeof item === "number").map((item) => String(item).trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+  return items.filter((item) => ["boolean", "number", "string"].includes(typeof item)).map((item) => text(item).trim().replace(/^["']|["']$/g, "")).filter(Boolean);
 }
-var scalar = (raw) => typeof raw === "string" || typeof raw === "number" ? String(raw).trim() : "";
+var text = (raw) => typeof raw === "boolean" ? raw ? "True" : "False" : String(raw);
+var scalar = (raw) => raw && typeof raw !== "object" ? text(raw).trim() : "";
 var DRIVE = /(?<![A-Za-z])[A-Za-z]:(?=[\\/])/g;
 var PATH_REST = /[^\r\n"`<>|*?:]*/y;
 var LONGER_EXTENSION = /^\.md(?:\.\w+|[\w-]+)(?![\w.\\/-])/i;
@@ -3719,12 +3721,12 @@ function inWebUrl(before) {
   const at = run.indexOf("://");
   return at >= 0 && !/(?<![a-z0-9+.-])file$/i.test(run.slice(0, at));
 }
-function extractMdPaths(text) {
+function extractMdPaths(text2) {
   const found = [];
-  for (const { 0: drive, index: index2 } of text.matchAll(DRIVE)) {
+  for (const { 0: drive, index: index2 } of text2.matchAll(DRIVE)) {
     PATH_REST.lastIndex = index2 + drive.length;
-    const path = cutAtNote(drive + PATH_REST.exec(text)[0]);
-    if (path && !(text[index2 - 1] === "'" && /'(?!\w)/.test(path)) && !inWebUrl(text.slice(0, index2))) {
+    const path = cutAtNote(drive + PATH_REST.exec(text2)[0]);
+    if (path && !(text2[index2 - 1] === "'" && /'(?!\w)/.test(path)) && !inWebUrl(text2.slice(0, index2))) {
       found.push(normalizeSlashes(path).replace(/\/{2,}/g, "/"));
     }
   }
@@ -4061,12 +4063,12 @@ var SkillStore = class {
 // src/store.ts
 var READ_CONCURRENCY = 16;
 var PERSIST_MS = 400;
-var hashText = (text) => {
+var hashText = (text2) => {
   let hash = 2166136261;
-  for (let i3 = 0; i3 < text.length; i3++) {
-    hash = Math.imul(hash ^ text.charCodeAt(i3), 16777619);
+  for (let i3 = 0; i3 < text2.length; i3++) {
+    hash = Math.imul(hash ^ text2.charCodeAt(i3), 16777619);
   }
-  return `${text.length}:${hash >>> 0}`;
+  return `${text2.length}:${hash >>> 0}`;
 };
 async function mapLimit2(items, limit, fn) {
   let next = 0;
@@ -4128,8 +4130,8 @@ var VaultStore = class {
   patchTab(rel, change) {
     this.patch({ tabs: this.state.tabs.map((tab) => tab.rel === rel ? { ...tab, ...change } : tab) });
   }
-  notify(kind, text) {
-    this.patch({ notice: { kind, text } });
+  notify(kind, text2) {
+    this.patch({ notice: { kind, text: text2 } });
   }
   dismissNotice() {
     this.patch({ notice: null });
@@ -4260,27 +4262,27 @@ var VaultStore = class {
       touched
     });
     this.settle(true);
-    for (const [rel, text] of disk) {
-      this.applyDisk(rel, text);
+    for (const [rel, text2] of disk) {
+      this.applyDisk(rel, text2);
     }
   }
   graphFor(notes) {
     const next = buildGraph(notes.map((note) => this.cache.get(note.rel)?.index ?? { links: [], rel: note.rel, tags: [] }));
     return sameGraph(this.state.graph, next) ? this.state.graph : next;
   }
-  reindex(rel, text) {
-    const index2 = indexNote(rel, text);
+  reindex(rel, text2) {
+    const index2 = indexNote(rel, text2);
     const previous = this.cache.get(rel);
-    this.cache.set(rel, { hash: hashText(text), index: index2 });
+    this.cache.set(rel, { hash: hashText(text2), index: index2 });
     if (!previous || !sameIndex(previous.index, index2)) {
       this.patch({ graph: this.graphFor(this.state.notes) });
     }
   }
   /** A clean open tab adopts what is on disk; a dirty one waits for the conflict check. */
-  applyDisk(rel, text) {
+  applyDisk(rel, text2) {
     const tab = this.state.tabs.find((item) => item.rel === rel);
-    if (tab && tab.status === "ready" && tab.draft === tab.base && text !== tab.base) {
-      this.patchTab(rel, { base: text, draft: text, generation: this.now() });
+    if (tab && tab.status === "ready" && tab.draft === tab.base && text2 !== tab.base) {
+      this.patchTab(rel, { base: text2, draft: text2, generation: this.now() });
     }
   }
   // ---- note tabs -------------------------------------------------------------------------------
@@ -4426,9 +4428,9 @@ var VaultStore = class {
     }
   }
   // ---- file operations -------------------------------------------------------------------------
-  addNote(note, text) {
-    this.cache.set(note.rel, { hash: hashText(text), index: indexNote(note.rel, text) });
-    this.ownWrites.set(note.rel, hashText(text));
+  addNote(note, text2) {
+    this.cache.set(note.rel, { hash: hashText(text2), index: indexNote(note.rel, text2) });
+    this.ownWrites.set(note.rel, hashText(text2));
     const notes = [...this.state.notes.filter((item) => item.rel !== note.rel), note].sort(
       (a3, b) => a3.rel.localeCompare(b.rel)
     );
@@ -4452,9 +4454,9 @@ var VaultStore = class {
       return res;
     }
     const rel = `${dirRel ? `${dirRel}/` : ""}${withMd(name2)}`;
-    const text = body ?? `# ${noteTitle(rel)}
+    const text2 = body ?? `# ${noteTitle(rel)}
 `;
-    this.addNote({ path: res.path, rel }, text);
+    this.addNote({ path: res.path, rel }, text2);
     this.open(rel);
     return { ok: true };
   }
@@ -4479,20 +4481,20 @@ var VaultStore = class {
         skipped.push(noteTitle(rel));
         continue;
       }
-      const { count, text } = rewriteWikilinks(current.text, map2);
+      const { count, text: text2 } = rewriteWikilinks(current.text, map2);
       if (!count) {
         continue;
       }
-      const written = await writeNote(this.fs, note.path, text, current.text);
+      const written = await writeNote(this.fs, note.path, text2, current.text);
       if (!written.ok) {
         skipped.push(noteTitle(rel));
         continue;
       }
       total += count;
       touchedNotes++;
-      this.ownWrites.set(rel, hashText(text));
-      this.reindex(rel, text);
-      this.applyDisk(rel, text);
+      this.ownWrites.set(rel, hashText(text2));
+      this.reindex(rel, text2);
+      this.applyDisk(rel, text2);
     }
     if (skipped.length) {
       this.notify("error", this.t("warn.linksSkipped", skipped.join(", ")));
@@ -6909,10 +6911,10 @@ function paintRegions(ctx, scene, placed) {
       ctx.setLineDash([]);
     }
   };
-  const label = (region, text, lit, forced) => {
+  const label = (region, text2, lit, forced) => {
     const lay = (px) => {
       ctx.font = fontOf(px / k, 600);
-      const width = ctx.measureText(text).width;
+      const width = ctx.measureText(text2).width;
       const half = width / 2 + 3 / k;
       const room = region.r > half ? region.r - Math.sqrt(region.r * region.r - half * half) : region.r;
       const y3 = region.y - region.r + Math.max(3 / k, room);
@@ -6933,10 +6935,10 @@ function paintRegions(ctx, scene, placed) {
         ctx.lineJoin = "round";
         ctx.lineWidth = 3 / k;
         ctx.strokeStyle = halo;
-        ctx.strokeText(text, region.x, box[1]);
+        ctx.strokeText(text2, region.x, box[1]);
       }
       ctx.fillStyle = ink;
-      ctx.fillText(text, region.x, box[1]);
+      ctx.fillText(text2, region.x, box[1]);
     }
     ctx.font = fontOf(fontPx, 600);
   };
@@ -7679,7 +7681,7 @@ function GraphView(props) {
   const covering = currentRegion ? coveringEntry(hiddenFolders, currentRegion.id) : null;
   const action = currentRegion ? covering === null ? { kind: "hide", path: currentRegion.id } : { kind: "show", path: covering } : null;
   const [announcement, setAnnouncement] = useState2({ n: 0, text: "" });
-  const announce = (text) => setAnnouncement((previous) => ({ n: previous.n + 1, text }));
+  const announce = (text2) => setAnnouncement((previous) => ({ n: previous.n + 1, text: text2 }));
   const actOnCurrent = () => {
     if (!action || !currentRegion) {
       return;
@@ -7957,7 +7959,7 @@ var Text = class _Text {
   /**
   Replace a range of the text with the given content.
   */
-  replace(from, to, text) {
+  replace(from, to, text2) {
     [from, to] = clip(this, from, to);
     let parts = [];
     this.decompose(
@@ -7967,10 +7969,10 @@ var Text = class _Text {
       2
       /* Open.To */
     );
-    if (text.length)
-      text.decompose(
+    if (text2.length)
+      text2.decompose(
         0,
-        text.length,
+        text2.length,
         parts,
         1 | 2
         /* Open.To */
@@ -7982,7 +7984,7 @@ var Text = class _Text {
       1
       /* Open.From */
     );
-    return TextNode.from(parts, this.length - (to - from) + text.length);
+    return TextNode.from(parts, this.length - (to - from) + text2.length);
   }
   /**
   Append another document to this one.
@@ -8078,18 +8080,18 @@ var Text = class _Text {
   /**
   Create a `Text` instance for the given array of lines.
   */
-  static of(text) {
-    if (text.length == 0)
+  static of(text2) {
+    if (text2.length == 0)
       throw new RangeError("A document must have at least one line");
-    if (text.length == 1 && !text[0])
+    if (text2.length == 1 && !text2[0])
       return _Text.empty;
-    return text.length <= 32 ? new TextLeaf(text) : TextNode.from(TextLeaf.split(text, []));
+    return text2.length <= 32 ? new TextLeaf(text2) : TextNode.from(TextLeaf.split(text2, []));
   }
 };
 var TextLeaf = class _TextLeaf extends Text {
-  constructor(text, length = textLength(text)) {
+  constructor(text2, length = textLength(text2)) {
     super();
-    this.text = text;
+    this.text = text2;
     this.length = length;
   }
   get lines() {
@@ -8108,26 +8110,26 @@ var TextLeaf = class _TextLeaf extends Text {
     }
   }
   decompose(from, to, target, open) {
-    let text = from <= 0 && to >= this.length ? this : new _TextLeaf(sliceText(this.text, from, to), Math.min(to, this.length) - Math.max(0, from));
+    let text2 = from <= 0 && to >= this.length ? this : new _TextLeaf(sliceText(this.text, from, to), Math.min(to, this.length) - Math.max(0, from));
     if (open & 1) {
       let prev = target.pop();
-      let joined = appendText(text.text, prev.text.slice(), 0, text.length);
+      let joined = appendText(text2.text, prev.text.slice(), 0, text2.length);
       if (joined.length <= 32) {
-        target.push(new _TextLeaf(joined, prev.length + text.length));
+        target.push(new _TextLeaf(joined, prev.length + text2.length));
       } else {
         let mid = joined.length >> 1;
         target.push(new _TextLeaf(joined.slice(0, mid)), new _TextLeaf(joined.slice(mid)));
       }
     } else {
-      target.push(text);
+      target.push(text2);
     }
   }
-  replace(from, to, text) {
-    if (!(text instanceof _TextLeaf))
-      return super.replace(from, to, text);
+  replace(from, to, text2) {
+    if (!(text2 instanceof _TextLeaf))
+      return super.replace(from, to, text2);
     [from, to] = clip(this, from, to);
-    let lines = appendText(this.text, appendText(text.text, sliceText(this.text, 0, from)), to);
-    let newLen = this.length + text.length - (to - from);
+    let lines = appendText(this.text, appendText(text2.text, sliceText(this.text, 0, from)), to);
+    let newLen = this.length + text2.length - (to - from);
     if (lines.length <= 32)
       return new _TextLeaf(lines, newLen);
     return TextNode.from(_TextLeaf.split(lines, []), newLen);
@@ -8152,9 +8154,9 @@ var TextLeaf = class _TextLeaf extends Text {
   scanIdentical() {
     return 0;
   }
-  static split(text, target) {
+  static split(text2, target) {
     let part = [], len = -1;
-    for (let line of text) {
+    for (let line of text2) {
       part.push(line);
       len += line.length + 1;
       if (part.length == 32) {
@@ -8199,24 +8201,24 @@ var TextNode = class _TextNode extends Text {
       pos = end + 1;
     }
   }
-  replace(from, to, text) {
+  replace(from, to, text2) {
     [from, to] = clip(this, from, to);
-    if (text.lines < this.lines)
+    if (text2.lines < this.lines)
       for (let i3 = 0, pos = 0; i3 < this.children.length; i3++) {
         let child = this.children[i3], end = pos + child.length;
         if (from >= pos && to <= end) {
-          let updated = child.replace(from - pos, to - pos, text);
+          let updated = child.replace(from - pos, to - pos, text2);
           let totalLines = this.lines - child.lines + updated.lines;
           if (updated.lines < totalLines >> 5 - 1 && updated.lines > totalLines >> 5 + 1) {
             let copy = this.children.slice();
             copy[i3] = updated;
-            return new _TextNode(copy, this.length - (to - from) + text.length);
+            return new _TextNode(copy, this.length - (to - from) + text2.length);
           }
           return super.replace(pos, end, updated);
         }
         pos = end + 1;
       }
-    return super.replace(from, to, text);
+    return super.replace(from, to, text2);
   }
   sliceString(from, to = this.length, lineSep = "\n") {
     [from, to] = clip(this, from, to);
@@ -8299,15 +8301,15 @@ var TextNode = class _TextNode extends Text {
   }
 };
 Text.empty = /* @__PURE__ */ new TextLeaf([""], 0);
-function textLength(text) {
+function textLength(text2) {
   let length = -1;
-  for (let line of text)
+  for (let line of text2)
     length += line.length + 1;
   return length;
 }
-function appendText(text, target, from = 0, to = 1e9) {
-  for (let pos = 0, i3 = 0, first = true; i3 < text.length && pos <= to; i3++) {
-    let line = text[i3], end = pos + line.length;
+function appendText(text2, target, from = 0, to = 1e9) {
+  for (let pos = 0, i3 = 0, first = true; i3 < text2.length && pos <= to; i3++) {
+    let line = text2[i3], end = pos + line.length;
     if (end >= from) {
       if (end > to)
         line = line.slice(0, to - pos);
@@ -8323,17 +8325,17 @@ function appendText(text, target, from = 0, to = 1e9) {
   }
   return target;
 }
-function sliceText(text, from, to) {
-  return appendText(text, [""], from, to);
+function sliceText(text2, from, to) {
+  return appendText(text2, [""], from, to);
 }
 var RawTextCursor = class {
-  constructor(text, dir = 1) {
+  constructor(text2, dir = 1) {
     this.dir = dir;
     this.done = false;
     this.lineBreak = false;
     this.value = "";
-    this.nodes = [text];
-    this.offsets = [dir > 0 ? 1 : (text instanceof TextLeaf ? text.text.length : text.children.length) << 1];
+    this.nodes = [text2];
+    this.offsets = [dir > 0 ? 1 : (text2 instanceof TextLeaf ? text2.text.length : text2.children.length) << 1];
   }
   nextInner(skip, dir) {
     this.done = this.lineBreak = false;
@@ -8390,11 +8392,11 @@ var RawTextCursor = class {
   }
 };
 var PartialTextCursor = class {
-  constructor(text, start, end) {
+  constructor(text2, start, end) {
     this.value = "";
     this.done = false;
-    this.cursor = new RawTextCursor(text, start > end ? -1 : 1);
-    this.pos = start > end ? text.length : 0;
+    this.cursor = new RawTextCursor(text2, start > end ? -1 : 1);
+    this.pos = start > end ? text2.length : 0;
     this.from = Math.min(start, end);
     this.to = Math.max(start, end);
   }
@@ -8470,11 +8472,11 @@ var Line = class {
   /**
   @internal
   */
-  constructor(from, to, number2, text) {
+  constructor(from, to, number2, text2) {
     this.from = from;
     this.to = to;
     this.number = number2;
-    this.text = text;
+    this.text = text2;
   }
   /**
   The length of the line (not including any line break after it).
@@ -8483,9 +8485,9 @@ var Line = class {
     return this.to - this.from;
   }
 };
-function clip(text, from, to) {
-  from = Math.max(0, Math.min(text.length, from));
-  return [from, Math.max(from, Math.min(text.length, to))];
+function clip(text2, from, to) {
+  from = Math.max(0, Math.min(text2.length, from));
+  return [from, Math.max(from, Math.min(text2.length, to))];
 }
 function findClusterBreak2(str2, pos, forward = true, includeExtending = true) {
   return findClusterBreak(str2, pos, forward, includeExtending);
@@ -8703,7 +8705,7 @@ var ChangeSet = class _ChangeSet extends ChangeDesc {
   apply(doc2) {
     if (this.length != doc2.length)
       throw new RangeError("Applying change set to a document with the wrong length");
-    iterChanges(this, (fromA, toA, fromB, _toB, text) => doc2 = doc2.replace(fromB, fromB + (toA - fromA), text), false);
+    iterChanges(this, (fromA, toA, fromB, _toB, text2) => doc2 = doc2.replace(fromB, fromB + (toA - fromA), text2), false);
     return doc2;
   }
   mapDesc(other, before = false) {
@@ -8947,18 +8949,18 @@ function iterChanges(desc, f, individual) {
       posA += len;
       posB += len;
     } else {
-      let endA = posA, endB = posB, text = Text.empty;
+      let endA = posA, endB = posB, text2 = Text.empty;
       for (; ; ) {
         endA += len;
         endB += ins;
         if (ins && inserted)
-          text = text.append(inserted[i3 - 2 >> 1]);
+          text2 = text2.append(inserted[i3 - 2 >> 1]);
         if (individual || i3 == desc.sections.length || desc.sections[i3 + 1] < 0)
           break;
         len = desc.sections[i3++];
         ins = desc.sections[i3++];
       }
-      f(posA, endA, posB, endB, text);
+      f(posA, endA, posB, endB, text2);
       posA = endA;
       posB = endB;
     }
@@ -10234,12 +10236,12 @@ var EditorState = class _EditorState {
   Create a [transaction spec](https://codemirror.net/6/docs/ref/#state.TransactionSpec) that
   replaces every selection range with the given content.
   */
-  replaceSelection(text) {
-    if (typeof text == "string")
-      text = this.toText(text);
+  replaceSelection(text2) {
+    if (typeof text2 == "string")
+      text2 = this.toText(text2);
     return this.changeByRange((range) => ({
-      changes: { from: range.from, to: range.to, insert: text },
-      range: EditorSelection.cursor(range.from + text.length)
+      changes: { from: range.from, to: range.to, insert: text2 },
+      range: EditorSelection.cursor(range.from + text2.length)
     }));
   }
   /**
@@ -10458,18 +10460,18 @@ var EditorState = class _EditorState {
   this returns null.
   */
   wordAt(pos) {
-    let { text, from, length } = this.doc.lineAt(pos);
+    let { text: text2, from, length } = this.doc.lineAt(pos);
     let cat = this.charCategorizer(pos);
     let start = pos - from, end = pos - from;
     while (start > 0) {
-      let prev = findClusterBreak2(text, start, false);
-      if (cat(text.slice(prev, start)) != CharCategory.Word)
+      let prev = findClusterBreak2(text2, start, false);
+      if (cat(text2.slice(prev, start)) != CharCategory.Word)
         break;
       start = prev;
     }
     while (end < length) {
-      let next = findClusterBreak2(text, end);
-      if (cat(text.slice(end, next)) != CharCategory.Word)
+      let next = findClusterBreak2(text2, end);
+      if (cat(text2.slice(end, next)) != CharCategory.Word)
         break;
       end = next;
     }
@@ -11430,10 +11432,10 @@ var StyleSet = class {
         root.adoptedStyleSheets = [this.sheet, ...root.adoptedStyleSheets];
     } else {
       if (changed) {
-        let text = "";
+        let text2 = "";
         for (let i3 = 0; i3 < this.modules.length; i3++)
-          text += this.modules[i3].getRules() + "\n";
-        this.styleTag.textContent = text;
+          text2 += this.modules[i3].getRules() + "\n";
+        this.styleTag.textContent = text2;
       }
       let target = root.head || root;
       if (this.styleTag.parentNode != target)
@@ -12647,9 +12649,9 @@ function moveVisually(line, order, dir, start, forward) {
     return EditorSelection.cursor(nextSpan.side(!forward, dir) + line.from, nextSpan.forward(forward, dir) ? 1 : -1, nextSpan.level);
   return EditorSelection.cursor(nextIndex + line.from, span.forward(forward, dir) ? -1 : 1, span.level);
 }
-function autoDirection(text, from, to) {
+function autoDirection(text2, from, to) {
   for (let i3 = from; i3 < to; i3++) {
-    let type2 = charType(text.charCodeAt(i3));
+    let type2 = charType(text2.charCodeAt(i3));
     if (type2 == 1)
       return LTR;
     if (type2 == 2 || type2 == 4)
@@ -13352,9 +13354,9 @@ var MarkTile = class _MarkTile extends CompositeTile {
   }
 };
 var TextTile = class _TextTile extends Tile {
-  constructor(dom, text) {
-    super(dom, text.length);
-    this.text = text;
+  constructor(dom, text2) {
+    super(dom, text2.length);
+    this.text = text2;
   }
   sync(track) {
     if (this.flags & 2)
@@ -13401,8 +13403,8 @@ var TextTile = class _TextTile extends Tile {
       rect = Array.prototype.find.call(rects, (r) => r.width) || rect;
     return rtl == null ? rect : flattenRect(rect, (flatten2 ? flatten2 > 0 : side < 0) == rtl);
   }
-  static of(text, dom) {
-    let tile = new _TextTile(dom || document.createTextNode(text), text);
+  static of(text2, dom) {
+    let tile = new _TextTile(dom || document.createTextNode(text2), text2);
     if (!dom)
       tile.flags |= 2;
     return tile;
@@ -13573,23 +13575,23 @@ var TileBuilder = class {
     this.wrappers = [];
     this.wrapperPos = 0;
   }
-  addText(text, marks2, openStart, tile) {
+  addText(text2, marks2, openStart, tile) {
     var _a2;
     this.flushBuffer();
     let parent = this.ensureMarks(marks2, openStart);
     let prev = parent.lastChild;
-    if (prev && prev.isText() && !(prev.flags & 8) && prev.length + text.length < 512) {
+    if (prev && prev.isText() && !(prev.flags & 8) && prev.length + text2.length < 512) {
       this.cache.reused.set(
         prev,
         2
         /* Reused.DOM */
       );
-      let tile2 = parent.children[parent.children.length - 1] = new TextTile(prev.dom, prev.text + text);
+      let tile2 = parent.children[parent.children.length - 1] = new TextTile(prev.dom, prev.text + text2);
       tile2.parent = parent;
     } else {
-      parent.append(tile || TextTile.of(text, (_a2 = this.cache.find(TextTile)) === null || _a2 === void 0 ? void 0 : _a2.dom));
+      parent.append(tile || TextTile.of(text2, (_a2 = this.cache.find(TextTile)) === null || _a2 === void 0 ? void 0 : _a2.dom));
     }
-    this.pos += text.length;
+    this.pos += text2.length;
     this.afterWidget = null;
   }
   addComposition(composition, context) {
@@ -13633,10 +13635,10 @@ var TileBuilder = class {
         2
         /* Reused.DOM */
       );
-    let text = new TextTile(composition.text, composition.text.nodeValue);
-    text.flags |= 8;
+    let text2 = new TextTile(composition.text, composition.text.nodeValue);
+    text2.flags |= 8;
     this.pos = composition.range.toB;
-    head.append(text);
+    head.append(text2);
   }
   addInlineWidget(widget, marks2, openStart) {
     let noSpace = this.afterWidget && widget.flags & 48 && (this.afterWidget.flags & 48) == (widget.flags & 48);
@@ -14113,9 +14115,9 @@ var TileUpdate = class {
       this.old.advance(5, side, this.reuseWalker);
     }
   }
-  getCompositionContext(text) {
+  getCompositionContext(text2) {
     let marks2 = [], line = null;
-    for (let parent = text.parentNode; ; parent = parent.parentNode) {
+    for (let parent = text2.parentNode; ; parent = parent.parentNode) {
       let tile = Tile.get(parent);
       if (parent == this.view.contentDOM)
         break;
@@ -14354,9 +14356,9 @@ var DocView = class {
           if (browser.gecko) {
             let nextTo = nextToUneditable(anchor.node, anchor.offset);
             if (nextTo && nextTo != (1 | 2)) {
-              let text = (nextTo == 1 ? textNodeBefore : textNodeAfter)(anchor.node, anchor.offset);
-              if (text)
-                anchor = new DOMPos(text.node, text.offset);
+              let text2 = (nextTo == 1 ? textNodeBefore : textNodeAfter)(anchor.node, anchor.offset);
+              if (text2)
+                anchor = new DOMPos(text2.node, text2.offset);
             }
           }
           rawSel.collapse(anchor.node, anchor.offset);
@@ -14771,10 +14773,10 @@ function findCompositionRange(view, changes, headPos) {
   let found = findCompositionNode(view, headPos);
   if (!found)
     return null;
-  let { node: textNode, from, to } = found, text = textNode.nodeValue;
-  if (/[\n\r]/.test(text))
+  let { node: textNode, from, to } = found, text2 = textNode.nodeValue;
+  if (/[\n\r]/.test(text2))
     return null;
-  if (view.state.doc.sliceString(found.from, found.to) != text)
+  if (view.state.doc.sliceString(found.from, found.to) != text2)
     return null;
   let inv = changes.invertedDesc;
   return { range: new ChangedRange(inv.mapPos(from), inv.mapPos(to), from, to), text: textNode };
@@ -15249,8 +15251,8 @@ var DOMReader = class {
     this.text = "";
     this.lineSeparator = view.state.facet(EditorState.lineSeparator);
   }
-  append(text) {
-    this.text += text;
+  append(text2) {
+    this.text += text2;
   }
   lineBreak() {
     this.text += LineBreakPlaceholder;
@@ -15278,20 +15280,20 @@ var DOMReader = class {
     return this;
   }
   readTextNode(node) {
-    let text = node.nodeValue;
+    let text2 = node.nodeValue;
     for (let point of this.points)
       if (point.node == node)
-        point.pos = this.text.length + Math.min(point.offset, text.length);
+        point.pos = this.text.length + Math.min(point.offset, text2.length);
     for (let off = 0, re = this.lineSeparator ? null : /\r\n?|\n/g; ; ) {
       let nextBreak = -1, breakSize = 1, m3;
       if (this.lineSeparator) {
-        nextBreak = text.indexOf(this.lineSeparator, off);
+        nextBreak = text2.indexOf(this.lineSeparator, off);
         breakSize = this.lineSeparator.length;
-      } else if (m3 = re.exec(text)) {
+      } else if (m3 = re.exec(text2)) {
         nextBreak = m3.index;
         breakSize = m3[0].length;
       }
-      this.append(text.slice(off, nextBreak < 0 ? text.length : nextBreak));
+      this.append(text2.slice(off, nextBreak < 0 ? text2.length : nextBreak));
       if (nextBreak < 0)
         break;
       this.lineBreak();
@@ -15514,12 +15516,12 @@ function applyDOMChangeInner(view, change, newSel, lastKey = -1) {
   // after a completion when you press enter
   (change.from == sel.from || change.from == sel.from - 1 && view.state.sliceDoc(change.from, sel.from) == " ") && change.insert.length == 1 && change.insert.lines == 2 && dispatchKey(view.contentDOM, "Enter", 13) || (change.from == sel.from - 1 && change.to == sel.to && change.insert.length == 0 || lastKey == 8 && change.insert.length < change.to - change.from && change.to > sel.head) && dispatchKey(view.contentDOM, "Backspace", 8) || change.from == sel.from && change.to == sel.to + 1 && change.insert.length == 0 && dispatchKey(view.contentDOM, "Delete", 46)))
     return true;
-  let text = change.insert.toString();
+  let text2 = change.insert.toString();
   if (view.inputState.composing >= 0)
     view.inputState.composing++;
   let defaultTr;
   let defaultInsert = () => defaultTr || (defaultTr = applyDefaultInsert(view, change, newSel));
-  if (!view.state.facet(inputHandler).some((h) => h(view, change.from, change.to, text, defaultInsert)))
+  if (!view.state.facet(inputHandler).some((h) => h(view, change.from, change.to, text2, defaultInsert)))
     view.dispatch(defaultInsert());
   return true;
 }
@@ -15987,16 +15989,16 @@ function capturePaste(view) {
     doPaste(view, target.value);
   }, 50);
 }
-function textFilter(state, facet, text) {
+function textFilter(state, facet, text2) {
   for (let filter of state.facet(facet))
-    text = filter(text, state);
-  return text;
+    text2 = filter(text2, state);
+  return text2;
 }
 function doPaste(view, input) {
   input = textFilter(view.state, clipboardInputFilter, input);
-  let { state } = view, changes, i3 = 1, text = state.toText(input);
-  let byLine = text.lines == state.selection.ranges.length;
-  let linewise = lastLinewiseCopy != null && state.selection.ranges.every((r) => r.empty) && lastLinewiseCopy == text.toString();
+  let { state } = view, changes, i3 = 1, text2 = state.toText(input);
+  let byLine = text2.lines == state.selection.ranges.length;
+  let linewise = lastLinewiseCopy != null && state.selection.ranges.every((r) => r.empty) && lastLinewiseCopy == text2.toString();
   if (linewise) {
     let lastLine = -1;
     changes = state.changeByRange((range) => {
@@ -16004,7 +16006,7 @@ function doPaste(view, input) {
       if (line.from == lastLine)
         return { range };
       lastLine = line.from;
-      let insert2 = state.toText((byLine ? text.line(i3++).text : input) + state.lineBreak);
+      let insert2 = state.toText((byLine ? text2.line(i3++).text : input) + state.lineBreak);
       return {
         changes: { from: line.from, insert: insert2 },
         range: EditorSelection.cursor(range.from + insert2.length)
@@ -16012,14 +16014,14 @@ function doPaste(view, input) {
     });
   } else if (byLine) {
     changes = state.changeByRange((range) => {
-      let line = text.line(i3++);
+      let line = text2.line(i3++);
       return {
         changes: { from: range.from, to: range.to, insert: line.text },
         range: EditorSelection.cursor(range.from + line.length)
       };
     });
   } else {
-    changes = state.replaceSelection(text);
+    changes = state.replaceSelection(text2);
   }
   view.dispatch(changes, {
     userEvent: "input.paste",
@@ -16176,14 +16178,14 @@ handlers.dragend = (view) => {
   view.inputState.draggedContent = null;
   return false;
 };
-function dropText(view, event, text, direct) {
-  text = textFilter(view.state, clipboardInputFilter, text);
-  if (!text)
+function dropText(view, event, text2, direct) {
+  text2 = textFilter(view.state, clipboardInputFilter, text2);
+  if (!text2)
     return;
   let dropPos = view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
   let { draggedContent } = view.inputState;
   let del = direct && draggedContent && dragMovesSelection(view, event) ? { from: draggedContent.from, to: draggedContent.to } : null;
-  let ins = { from: dropPos, insert: text };
+  let ins = { from: dropPos, insert: text2 };
   let changes = view.state.changes(del ? [del, ins] : ins);
   view.focus();
   view.dispatch({
@@ -16200,26 +16202,26 @@ handlers.drop = (view, event) => {
     return true;
   let files = event.dataTransfer.files;
   if (files && files.length) {
-    let text = Array(files.length), read = 0;
+    let text2 = Array(files.length), read = 0;
     let finishFile = () => {
       if (++read == files.length)
-        dropText(view, event, text.filter((s) => s != null).join(view.state.lineBreak), false);
+        dropText(view, event, text2.filter((s) => s != null).join(view.state.lineBreak), false);
     };
     for (let i3 = 0; i3 < files.length; i3++) {
       let reader = new FileReader();
       reader.onerror = finishFile;
       reader.onload = () => {
         if (!/[\x00-\x08\x0e-\x1f]{2}/.test(reader.result))
-          text[i3] = reader.result;
+          text2[i3] = reader.result;
         finishFile();
       };
       reader.readAsText(files[i3]);
     }
     return true;
   } else {
-    let text = event.dataTransfer.getData("Text");
-    if (text) {
-      dropText(view, event, text, true);
+    let text2 = event.dataTransfer.getData("Text");
+    if (text2) {
+      dropText(view, event, text2, true);
       return true;
     }
   }
@@ -16238,15 +16240,15 @@ handlers.paste = (view, event) => {
     return false;
   }
 };
-function captureCopy(view, text) {
+function captureCopy(view, text2) {
   let parent = view.dom.parentNode;
   if (!parent)
     return;
   let target = parent.appendChild(document.createElement("textarea"));
   target.style.cssText = "position: fixed; left: -10000px; top: 10px";
-  target.value = text;
+  target.value = text2;
   target.focus();
-  target.selectionEnd = text.length;
+  target.selectionEnd = text2.length;
   target.selectionStart = 0;
   setTimeout(() => {
     target.remove();
@@ -16278,10 +16280,10 @@ var lastLinewiseCopy = null;
 handlers.copy = handlers.cut = (view, event) => {
   if (!hasSelection(view.contentDOM, view.observer.selectionRange))
     return false;
-  let { text, ranges, linewise } = copiedRange(view.state);
-  if (!text && !linewise)
+  let { text: text2, ranges, linewise } = copiedRange(view.state);
+  if (!text2 && !linewise)
     return false;
-  lastLinewiseCopy = linewise ? text : null;
+  lastLinewiseCopy = linewise ? text2 : null;
   if (event.type == "cut" && !view.state.readOnly)
     view.dispatch({
       changes: ranges,
@@ -16291,10 +16293,10 @@ handlers.copy = handlers.cut = (view, event) => {
   let data = brokenClipboardAPI ? null : event.clipboardData;
   if (data) {
     data.clearData();
-    data.setData("text/plain", text);
+    data.setData("text/plain", text2);
     return true;
   } else {
-    captureCopy(view, text);
+    captureCopy(view, text2);
     return false;
   }
 };
@@ -16370,11 +16372,11 @@ handlers.beforeinput = (view, event) => {
     view.inputState.insertingTextAt = Date.now();
   }
   if (event.inputType == "insertReplacementText" && view.observer.editContext) {
-    let text = (_a2 = event.dataTransfer) === null || _a2 === void 0 ? void 0 : _a2.getData("text/plain"), ranges = event.getTargetRanges();
-    if (text && ranges.length) {
+    let text2 = (_a2 = event.dataTransfer) === null || _a2 === void 0 ? void 0 : _a2.getData("text/plain"), ranges = event.getTargetRanges();
+    if (text2 && ranges.length) {
       let r = ranges[0];
       let from = view.posAtDOM(r.startContainer, r.startOffset), to = view.posAtDOM(r.endContainer, r.endOffset);
-      applyDOMChangeInner(view, { from, to, insert: view.state.toText(text) }, null);
+      applyDOMChangeInner(view, { from, to, insert: view.state.toText(text2) }, null);
       return true;
     }
   }
@@ -23413,18 +23415,18 @@ var IndentContext = class {
   textAfterPos(pos, bias = 1) {
     if (this.options.simulateDoubleBreak && pos == this.options.simulateBreak)
       return "";
-    let { text, from } = this.lineAt(pos, bias);
-    return text.slice(pos - from, Math.min(text.length, pos + 100 - from));
+    let { text: text2, from } = this.lineAt(pos, bias);
+    return text2.slice(pos - from, Math.min(text2.length, pos + 100 - from));
   }
   /**
   Find the column for the given position.
   */
   column(pos, bias = 1) {
-    let { text, from } = this.lineAt(pos, bias);
-    let result = this.countColumn(text, pos - from);
+    let { text: text2, from } = this.lineAt(pos, bias);
+    let result = this.countColumn(text2, pos - from);
     let override = this.options.overrideIndentation ? this.options.overrideIndentation(from) : -1;
     if (override > -1)
-      result += override - this.countColumn(text, text.search(/\S|$/));
+      result += override - this.countColumn(text2, text2.search(/\S|$/));
     return result;
   }
   /**
@@ -23438,14 +23440,14 @@ var IndentContext = class {
   Find the indentation column of the line at the given point.
   */
   lineIndent(pos, bias = 1) {
-    let { text, from } = this.lineAt(pos, bias);
+    let { text: text2, from } = this.lineAt(pos, bias);
     let override = this.options.overrideIndentation;
     if (override) {
       let overriden = override(from);
       if (overriden > -1)
         return overriden;
     }
-    return this.countColumn(text, text.search(/\S|$/));
+    return this.countColumn(text2, text2.search(/\S|$/));
   }
   /**
   Returns the [simulated line
@@ -23776,12 +23778,12 @@ function matchPlainBrackets(state, pos, dir, tree, tokenType, maxScanDistance, b
   let startToken = { from: dir < 0 ? pos - 1 : pos, to: dir > 0 ? pos + 1 : pos };
   let iter = state.doc.iterRange(pos, dir > 0 ? state.doc.length : 0), depth = 0;
   for (let distance = 0; !iter.next().done && distance <= maxScanDistance; ) {
-    let text = iter.value;
+    let text2 = iter.value;
     if (dir < 0)
-      distance += text.length;
+      distance += text2.length;
     let basePos = pos + distance * dir;
-    for (let pos2 = dir > 0 ? 0 : text.length - 1, end = dir > 0 ? text.length : -1; pos2 != end; pos2 += dir) {
-      let found = brackets.indexOf(text[pos2]);
+    for (let pos2 = dir > 0 ? 0 : text2.length - 1, end = dir > 0 ? text2.length : -1; pos2 != end; pos2 += dir) {
+      let found = brackets.indexOf(text2[pos2]);
       if (found < 0 || tree.resolveInner(basePos + pos2, 1).type != tokenType)
         continue;
       if (found % 2 == 0 == dir > 0) {
@@ -23793,7 +23795,7 @@ function matchPlainBrackets(state, pos, dir, tree, tokenType, maxScanDistance, b
       }
     }
     if (dir > 0)
-      distance += text.length;
+      distance += text2.length;
   }
   return iter.done ? { start: startToken, matched: false } : null;
 }
@@ -23980,13 +23982,13 @@ function ensureAnchor(expr, start) {
   return new RegExp(`${addStart ? "^" : ""}(?:${source})${addEnd ? "$" : ""}`, (_a2 = expr.flags) !== null && _a2 !== void 0 ? _a2 : expr.ignoreCase ? "i" : "");
 }
 var pickedCompletion = /* @__PURE__ */ Annotation.define();
-function insertCompletionText(state, text, from, to) {
+function insertCompletionText(state, text2, from, to) {
   let { main } = state.selection, fromOff = from - main.from, toOff = to - main.from;
   return {
     ...state.changeByRange((range) => {
       if (range != main && from != to && state.sliceDoc(range.from + fromOff, range.from + toOff) != state.sliceDoc(from, to))
         return { range };
-      let lines = state.toText(text);
+      let lines = state.toText(text2);
       return {
         changes: { from: range.from + fromOff, to: to == main.from ? range.to : range.from + toOff, insert: lines },
         range: EditorSelection.cursor(range.from + fromOff + lines.length)
@@ -24826,8 +24828,8 @@ var ActiveResult = class _ActiveResult extends ActiveSource {
 function checkValid(validFor, state, from, to) {
   if (!validFor)
     return false;
-  let text = state.sliceDoc(from, to);
-  return typeof validFor == "function" ? validFor(text, from, to, state) : ensureAnchor(validFor, true).test(text);
+  let text2 = state.sliceDoc(from, to);
+  return typeof validFor == "function" ? validFor(text2, from, to, state) : ensureAnchor(validFor, true).test(text2);
 }
 var setActiveEffect = /* @__PURE__ */ StateEffect.define({
   map(sources, mapping) {
@@ -26338,15 +26340,15 @@ var INLINE = [
   [/!?\[[^\]\n]*\]\([^)\n]*\)/g, "cm-md-link"],
   [/(?<=^|[\s(])#[A-Za-z][\w/-]*/g, "cm-md-tag"]
 ];
-function computeMarks(text) {
-  if (text.length > HIGHLIGHT_LIMIT) {
+function computeMarks(text2) {
+  if (text2.length > HIGHLIGHT_LIMIT) {
     return [];
   }
   const marks2 = [];
   let offset = 0;
   let fence = null;
   let inFrontmatter = false;
-  const lines = text.split("\n");
+  const lines = text2.split("\n");
   for (const [index2, raw] of lines.entries()) {
     const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
     const end = offset + line.length;
@@ -26522,9 +26524,9 @@ import { Streamdown, usePluginI18n as usePluginI18n5 } from "@hermes/plugin-sdk"
 import { jsx as jsx6, jsxs as jsxs5 } from "react/jsx-runtime";
 var MAX_DEPTH2 = 2;
 var normalizeText = (value) => value.replace(/\s+/g, " ").trim().toLowerCase();
-function NotePreview({ anchor, ctx, depth = 0, jumpNonce, onJumped, rel, text, trail = [] }) {
+function NotePreview({ anchor, ctx, depth = 0, jumpNonce, onJumped, rel, text: text2, trail = [] }) {
   const root = useRef5(null);
-  const segments2 = useMemo4(() => splitPreview(stripFrontmatter(text)), [text]);
+  const segments2 = useMemo4(() => splitPreview(stripFrontmatter(text2)), [text2]);
   useEffect5(() => {
     if (!anchor || anchor.startsWith("^")) {
       return;
@@ -26535,7 +26537,7 @@ function NotePreview({ anchor, ctx, depth = 0, jumpNonce, onJumped, rel, text, t
     );
     heading2?.scrollIntoView?.({ block: "start" });
     onJumped?.();
-  }, [anchor, jumpNonce, text]);
+  }, [anchor, jumpNonce, text2]);
   return /* @__PURE__ */ jsx6(
     "div",
     {
@@ -26633,7 +26635,7 @@ function EmbeddedNote({
 }) {
   const t2 = usePluginI18n5(PLUGIN_ID);
   const rel = ctx.resolveNote(parseLinkTarget(target).note);
-  const [text, setText] = useState3(void 0);
+  const [text2, setText] = useState3(void 0);
   const blocked = depth >= MAX_DEPTH2 || rel !== void 0 && trail.includes(rel);
   useEffect5(() => {
     let live = true;
@@ -26663,7 +26665,7 @@ function EmbeddedNote({
         ]
       }
     ),
-    blocked ? /* @__PURE__ */ jsx6("div", { className: "vc-dim", children: t2("preview.embedTooDeep") }) : text ? /* @__PURE__ */ jsx6(NotePreview, { ctx, depth: depth + 1, rel, text: sectionOf(text, anchor), trail }) : text === null ? /* @__PURE__ */ jsx6("div", { className: "vc-dim", children: t2("preview.embedMissing", target) }) : null
+    blocked ? /* @__PURE__ */ jsx6("div", { className: "vc-dim", children: t2("preview.embedTooDeep") }) : text2 ? /* @__PURE__ */ jsx6(NotePreview, { ctx, depth: depth + 1, rel, text: sectionOf(text2, anchor), trail }) : text2 === null ? /* @__PURE__ */ jsx6("div", { className: "vc-dim", children: t2("preview.embedMissing", target) }) : null
   ] });
 }
 
@@ -26722,7 +26724,7 @@ function NotePane(props) {
           initialValue: note.draft,
           jump,
           onJumped: props.onJumped,
-          onChange: (text) => props.onEdit(note.rel, text),
+          onChange: (text2) => props.onEdit(note.rel, text2),
           onFollow: (target) => props.onFollow(target, note.rel),
           onSave: () => props.onSave(note.rel)
         },
@@ -26911,9 +26913,9 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
         expanded,
         notes,
         onChangeVault: () => void pickVault(),
-        onCopyText: (text) => {
-          void Promise.resolve(copyText?.(text) ?? false).then(
-            (ok) => store.notify(ok ? "info" : "error", ok ? t2("tree.pathCopied", text) : t2("tree.copyFailed"))
+        onCopyText: (text2) => {
+          void Promise.resolve(copyText?.(text2) ?? false).then(
+            (ok) => store.notify(ok ? "info" : "error", ok ? t2("tree.pathCopied", text2) : t2("tree.copyFailed"))
           );
         },
         onCreate: (dir, name2) => store.create(dir, name2),
@@ -27162,7 +27164,7 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
                   notes: tabs,
                   onActivate: (rel) => store.activate(rel),
                   onClose: (rel) => void store.close(rel),
-                  onEdit: (rel, text) => store.edit(rel, text),
+                  onEdit: (rel, text2) => store.edit(rel, text2),
                   onFollow: (target, from) => void store.follow(target, from),
                   onJumped: () => store.clearJump(),
                   onOpenRel: openRel,
@@ -27194,7 +27196,7 @@ var plugin = {
       return;
     }
     const fs = vaultFsFrom(ctx.files);
-    const copyText = async (text) => await ctx.os?.writeClipboard(text) ?? false;
+    const copyText = async (text2) => await ctx.os?.writeClipboard(text2) ?? false;
     const prefs = new PrefsStore(ctx.storage);
     const catalog = host2.skills && host2.request ? { detail: (id) => host2.request("learning.detail", { id }), list: () => host2.skills.list() } : null;
     const skills = new SkillStore(fs, prefs, catalog);

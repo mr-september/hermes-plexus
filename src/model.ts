@@ -82,7 +82,8 @@ export const parentDir = (rel: string): string => (rel.includes('/') ? rel.slice
 
 // ---- code masking ------------------------------------------------------------------------------
 
-const FENCE = /^(```|~~~)[\s\S]*?^\1[^\n]*$/gm
+// As in Markdown, a fence may be indented by up to three spaces.
+const FENCE = /^ {0,3}(```|~~~)[\s\S]*?^ {0,3}\1[^\n]*$/gm
 const INLINE_CODE = /`[^`\n]*`/g
 
 /** Ranges of fenced and inline code, so link/tag scanning can ignore them. */

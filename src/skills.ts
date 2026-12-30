@@ -7,7 +7,7 @@
  * skill-to-skill relation.
  */
 
-import { load } from 'js-yaml'
+import { CORE_SCHEMA, load } from 'js-yaml'
 
 import {
   extractWikilinks,
@@ -57,7 +57,8 @@ type Fields = Record<string, unknown>
 
 const isRecord = (value: unknown): value is Fields => typeof value === 'object' && value !== null && !Array.isArray(value)
 
-const FRONTMATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/
+// The header is optional so that two adjacent fences read as an empty one rather than running on to a later `---`.
+const FRONTMATTER = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)??---[ \t]*(?:\r?\n|$)/
 
 /** Frontmatter fields and body. YAML that does not parse falls back to `key: value` lines, as upstream does. */
 export function parseSkillFrontmatter(text: string): { body: string; fields: Fields } {
@@ -71,16 +72,18 @@ export function parseSkillFrontmatter(text: string): { body: string; fields: Fie
   const body = clean.slice(match[0].length)
 
   try {
-    const parsed = load(match[1]!)
+    // No timestamp type: a date-like value stays the text that was written, as it does once upstream stringifies it.
+    const parsed = load(match[1] ?? '', { schema: CORE_SCHEMA })
 
     return { body, fields: isRecord(parsed) ? parsed : {} }
   } catch {
     const fields: Fields = {}
 
-    for (const line of match[1]!.split(/\r?\n/)) {
+    for (const line of (match[1] ?? '').split(/\r?\n/)) {
       const at = line.indexOf(':')
 
-      if (at >= 0) {
+      // An indented line belongs to some nested block; flattened, it would pose as a field of the skill.
+      if (at >= 0 && !/^\s/.test(line)) {
         fields[line.slice(0, at).trim()] = line.slice(at + 1).trim()
       }
     }
@@ -108,12 +111,16 @@ function stringList(raw: unknown): string[] {
   const items = typeof raw === 'string' ? raw.replace(/^\[|\]$/g, '').split(',') : Array.isArray(raw) ? raw : []
 
   return items
-    .filter(item => typeof item === 'string' || typeof item === 'number')
-    .map(item => String(item).trim().replace(/^["']|["']$/g, ''))
+    .filter(item => ['boolean', 'number', 'string'].includes(typeof item))
+    .map(item => text(item).trim().replace(/^["']|["']$/g, ''))
     .filter(Boolean)
 }
 
-const scalar = (raw: unknown): string => (typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '')
+/** A YAML scalar as upstream's `str()` writes it. */
+const text = (raw: unknown): string => (typeof raw === 'boolean' ? (raw ? 'True' : 'False') : String(raw))
+
+/** A scalar field; `false` and `0` count as absent, as upstream's `value or fallback` has it. */
+const scalar = (raw: unknown): string => (raw && typeof raw !== 'object' ? text(raw).trim() : '')
 
 /** A drive letter and the separator after it. */
 const DRIVE = /(?<![A-Za-z])[A-Za-z]:(?=[\\/])/g
