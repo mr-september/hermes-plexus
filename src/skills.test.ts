@@ -97,6 +97,33 @@ describe('vault path references', () => {
     ])
   })
 
+  it('ignores a drive segment inside a URL, but not a path after one', () => {
+    expect(extractMdPaths('https://host/C:/V/A.md and file:///C:/V/B.md')).toEqual([])
+    expect(extractMdPaths('https://host/x C:/V/A.md, {"url":"https://host","path":"C:/V/B.md"}')).toEqual([
+      'C:/V/A.md',
+      'C:/V/B.md'
+    ])
+  })
+
+  it('does not cut a longer file name down to .md, and keeps a sentence period out', () => {
+    expect(extractMdPaths('C:/V/A.md.bak')).toEqual([])
+    expect(extractMdPaths('C:/V/A.md.bak then B.md, C:/V/C.mdx then D.md')).toEqual([])
+    expect(extractMdPaths('Read C:/V/A.md. Then C:/V/B.md.v2.md')).toEqual(['C:/V/A.md', 'C:/V/B.md.v2.md'])
+  })
+
+  it('passes through a folder named like a note', () => {
+    expect(extractMdPaths('C:/V/B.md/Sub.md and C:\\V\\C.md\\D.md')).toEqual(['C:/V/B.md/Sub.md', 'C:/V/C.md/D.md'])
+    expect(extractMdPaths('"C:\\\\V\\\\A.md\\" / x')).toEqual(['C:/V/A.md'])
+  })
+
+  it('allows apostrophes in a path without running past a closing single quote', () => {
+    expect(extractMdPaths("C:/V/Larry's notes/James' list.md and 'C:/V/Sam's.md'")).toEqual([
+      "C:/V/Larry's notes/James' list.md",
+      "C:/V/Sam's.md"
+    ])
+    expect(extractMdPaths("open('C:/V/data', 'other.md')")).toEqual([])
+  })
+
   it('takes the part after the vault folder name', () => {
     expect(vaultRelOfPath('D:/other/hermesmemory/A/B.md', ROOT)).toBe('A/B.md')
     expect(vaultRelOfPath('C:/elsewhere/A.md', ROOT)).toBeNull()

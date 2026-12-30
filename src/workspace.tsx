@@ -398,7 +398,7 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
                 positions={viewPositions}
                 positionsMode={view === 'notes' ? vault.positionsMode : undefined}
                 search={search}
-                selected={active}
+                selected={activeShown ? active : null}
                 tierEdges={!local}
                 touched={state.touched}
               />

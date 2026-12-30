@@ -3665,9 +3665,10 @@ function stringList(raw) {
   return items.filter((item) => typeof item === "string" || typeof item === "number").map((item) => String(item).trim().replace(/^["']|["']$/g, "")).filter(Boolean);
 }
 var scalar = (raw) => typeof raw === "string" || typeof raw === "number" ? String(raw).trim() : "";
-var WINDOWS_MD = /(?<![A-Za-z])[A-Za-z]:[\\/]+[^\r\n"'`<>|*?:]*?\.md(?![\w-])/gi;
+var WINDOWS_MD = /(?<![A-Za-z])[A-Za-z]:(?<!:\/\/[^\s"`<>]*[A-Za-z]:)[\\/]+(?:(?!\.md(?:\.\w+|[\w-]+)(?![\w.\\/-]))[^\r\n"`<>|*?:])*?\.md(?![\w-]|\.\w|[\\/]+[^\r\n"`<>|*?:]*?\.md(?![\w-]))/gi;
 function extractMdPaths(text) {
-  return [...new Set([...text.matchAll(WINDOWS_MD)].map((match) => normalizeSlashes(match[0]).replace(/\/{2,}/g, "/")))];
+  const found = [...text.matchAll(WINDOWS_MD)].filter((match) => text[match.index - 1] !== "'" || !/'(?!\w)/.test(match[0]));
+  return [...new Set(found.map((match) => normalizeSlashes(match[0]).replace(/\/{2,}/g, "/")))];
 }
 function parseSkill(doc2) {
   const { body, fields } = parseSkillFrontmatter(doc2.text);
@@ -3807,12 +3808,14 @@ function skillHues(folders) {
 var FOLDER_CONCURRENCY = 8;
 var BACKEND_CONCURRENCY = 2;
 var SKILLS_UNAVAILABLE = "unavailable";
-async function mapLimit(items, limit, fn) {
+var MEMORY_PREFIX = "memory:";
+var never = () => false;
+async function mapLimit(items, limit, stale, fn) {
   const out = new Array(items.length);
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (next < items.length) {
+      while (next < items.length && !stale()) {
         const at = next++;
         out[at] = await fn(items[at]);
       }
@@ -3824,15 +3827,18 @@ var collect = (found) => {
   const docs = found.filter((doc2) => doc2 !== null);
   return { docs, failed: found.length - docs.length };
 };
-async function loadFromHermes(catalog) {
+async function loadFromHermes(catalog, stale = never) {
   const rows = (await catalog.list()).filter((row) => !isExcludedSkillPath(row.path ?? ""));
-  const found = await mapLimit(rows, BACKEND_CONCURRENCY, async (row) => {
+  const found = await mapLimit(rows, BACKEND_CONCURRENCY, stale, async (row) => {
     const parts = (row.path ?? "").split(/[\\/]+/).filter(Boolean);
     const dir = parts[parts.length - 1] ?? row.name;
     for (const id of parts.length > 1 ? [parts.slice(-2).join("/"), row.name] : [row.name]) {
+      if (stale() || id.startsWith(MEMORY_PREFIX)) {
+        continue;
+      }
       try {
         const res = await catalog.detail(id);
-        if (res.ok && typeof res.content === "string") {
+        if (res.ok && (res.kind ?? "skill") === "skill" && typeof res.content === "string") {
           return { category: row.category ?? "", dir, text: res.content };
         }
       } catch {
@@ -3842,7 +3848,7 @@ async function loadFromHermes(catalog) {
   });
   return collect(found);
 }
-async function loadFromFolder(fs, root) {
+async function loadFromFolder(fs, root, stale = never) {
   const scan = await scanVault(fs, root, EXCLUDED_SKILL_DIRS);
   if (!scan.ok) {
     throw new Error(scan.error);
@@ -3851,6 +3857,7 @@ async function loadFromFolder(fs, root) {
   const found = await mapLimit(
     scan.notes.filter((note) => /(^|\/)SKILL\.md$/i.test(note.rel)),
     FOLDER_CONCURRENCY,
+    stale,
     async (note) => {
       const res = await readNote(fs, note.path);
       const parts = note.rel.split("/");
@@ -3873,6 +3880,8 @@ var SkillStore = class {
   listeners = /* @__PURE__ */ new Set();
   token = 0;
   loadedRoot = null;
+  /** The tail of the backend loads, which run one at a time so reloads never add to the calls in flight. */
+  backend = Promise.resolve();
   subscribe = (listener) => {
     this.listeners.add(listener);
     return () => void this.listeners.delete(listener);
@@ -3882,6 +3891,12 @@ var SkillStore = class {
     this.state = next;
     this.listeners.forEach((listener) => listener());
   }
+  /** Read from Hermes once any earlier load has let go; a load superseded while waiting reads nothing. */
+  fromBackend(catalog, stale) {
+    const run = this.backend.then(() => stale() ? { docs: [], failed: 0 } : loadFromHermes(catalog, stale));
+    this.backend = run.catch(() => void 0);
+    return run;
+  }
   /** Load unless the current folder is already loaded (or loading); `force` reads again. */
   async load(force = false) {
     const root = this.prefs.get().skillsRoot;
@@ -3890,20 +3905,24 @@ var SkillStore = class {
     }
     const kept = root === this.loadedRoot ? this.state.skills : [];
     const token = ++this.token;
+    const stale = () => token !== this.token;
     this.loadedRoot = root;
     this.patch({ failed: 0, skills: kept, status: "loading" });
     try {
       if (!root && !this.catalog) {
         throw new Error(SKILLS_UNAVAILABLE);
       }
-      const { docs, failed } = root ? await loadFromFolder(this.fs, root) : await loadFromHermes(this.catalog);
-      if (token === this.token) {
+      const { docs, failed } = root ? await loadFromFolder(this.fs, root, stale) : await this.fromBackend(this.catalog, stale);
+      if (!stale()) {
         this.patch({ failed, skills: indexSkills(docs), status: "ready" });
       }
     } catch (error) {
-      if (token === this.token) {
+      if (!stale()) {
         const message = error instanceof Error ? error.message : String(error);
-        this.patch({ error: message === NO_ACCESS ? NO_ACCESS : message, failed: 0, skills: kept, status: "error" });
+        if (!root) {
+          this.loadedRoot = null;
+        }
+        this.patch({ error: message === NO_ACCESS ? NO_ACCESS : message, failed: 0, skills: root ? kept : [], status: "error" });
       }
     }
   }
@@ -26801,7 +26820,7 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
                   positions: viewPositions,
                   positionsMode: view === "notes" ? vault.positionsMode : void 0,
                   search,
-                  selected: active,
+                  selected: activeShown ? active : null,
                   tierEdges: !local,
                   touched: state.touched
                 },

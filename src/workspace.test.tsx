@@ -7,6 +7,22 @@ import { SkillStore } from './skill-store'
 import { VaultStore } from './store'
 import { VaultWorkspace } from './workspace'
 
+/** The focus ids handed to the graph, which paints them on a canvas the DOM cannot inspect. */
+const selections = vi.hoisted((): (null | string)[] => [])
+
+vi.mock('./graph-view', async importOriginal => {
+  const actual = await importOriginal<typeof import('./graph-view')>()
+
+  return {
+    ...actual,
+    GraphView: (props: Parameters<typeof actual.GraphView>[0]) => {
+      selections.push(props.selected)
+
+      return <actual.GraphView {...props} />
+    }
+  }
+})
+
 const storage = () => {
   const data = new Map<string, unknown>()
 
@@ -279,6 +295,21 @@ describe('VaultWorkspace skills views', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Notes' }))
     await screen.findByText('2 notes · 1 links')
     expect(screen.queryByRole('button', { name: 'research' })).toBeNull()
+  })
+
+  it('does not focus the graph on an open note that the view does not draw', async () => {
+    render(<VaultWorkspace fs={disk.bridge} prefs={prefs} skills={skillStore()} store={store} />)
+    fireEvent.click(await screen.findByText('Alpha'))
+    await waitFor(() => expect(selections.at(-1)).toBe('Alpha.md'))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Skills' }))
+    await screen.findByText('1 skills · 0 notes · 0 links · 1 unresolved')
+    expect(selections.at(-1)).toBeNull()
+    expect(store.get().active).toBe('Alpha.md')
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Both' }))
+    await screen.findByText('1 skills · 2 notes · 2 links · 1 unresolved')
+    expect(selections.at(-1)).toBe('Alpha.md')
   })
 
   it('says why skills are missing and keeps the view switch reachable', async () => {

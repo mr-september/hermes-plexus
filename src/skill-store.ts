@@ -22,7 +22,7 @@ const BACKEND_CONCURRENCY = 2
 /** The two Hermes calls the backend source needs. */
 export interface SkillCatalog {
   /** The SKILL.md text for a skill name or `category/folder`. */
-  detail: (id: string) => Promise<{ content?: null | string; message?: null | string; ok: boolean }>
+  detail: (id: string) => Promise<{ content?: null | string; kind?: null | string; message?: null | string; ok: boolean }>
   list: () => Promise<{ category?: null | string; name: string; path?: null | string }[]>
 }
 
@@ -34,13 +34,21 @@ export interface SkillLoad {
 
 export const SKILLS_UNAVAILABLE = 'unavailable'
 
-async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+/** Ids the gateway resolves to a memory chunk rather than a skill; they are never requested. */
+const MEMORY_PREFIX = 'memory:'
+
+/** True once a newer load has replaced this one: no further reads are started. */
+type Stale = () => boolean
+
+const never: Stale = () => false
+
+async function mapLimit<T, R>(items: readonly T[], limit: number, stale: Stale, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length)
   let next = 0
 
   await Promise.all(
     Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (next < items.length) {
+      while (next < items.length && !stale()) {
         const at = next++
 
         out[at] = await fn(items[at]!)
@@ -57,19 +65,24 @@ const collect = (found: readonly (null | SkillDoc)[]): SkillLoad => {
   return { docs, failed: found.length - docs.length }
 }
 
-export async function loadFromHermes(catalog: SkillCatalog): Promise<SkillLoad> {
+export async function loadFromHermes(catalog: SkillCatalog, stale: Stale = never): Promise<SkillLoad> {
   const rows = (await catalog.list()).filter(row => !isExcludedSkillPath(row.path ?? ''))
 
-  const found = await mapLimit(rows, BACKEND_CONCURRENCY, async row => {
+  const found = await mapLimit(rows, BACKEND_CONCURRENCY, stale, async row => {
     const parts = (row.path ?? '').split(/[\\/]+/).filter(Boolean)
     const dir = parts[parts.length - 1] ?? row.name
 
     // `category/folder` names one skill even when two share a name; the plain name covers external skill folders.
     for (const id of parts.length > 1 ? [parts.slice(-2).join('/'), row.name] : [row.name]) {
+      if (stale() || id.startsWith(MEMORY_PREFIX)) {
+        continue
+      }
+
       try {
         const res = await catalog.detail(id)
 
-        if (res.ok && typeof res.content === 'string') {
+        // Older gateways send no `kind`; one that does must say this is a skill.
+        if (res.ok && (res.kind ?? 'skill') === 'skill' && typeof res.content === 'string') {
           return { category: row.category ?? '', dir, text: res.content }
         }
       } catch {
@@ -84,7 +97,7 @@ export async function loadFromHermes(catalog: SkillCatalog): Promise<SkillLoad> 
 }
 
 /** Every SKILL.md under a granted folder. Dot folders and dependency trees are not walked. */
-export async function loadFromFolder(fs: VaultFs, root: string): Promise<SkillLoad> {
+export async function loadFromFolder(fs: VaultFs, root: string, stale: Stale = never): Promise<SkillLoad> {
   const scan = await scanVault(fs, root, EXCLUDED_SKILL_DIRS)
 
   if (!scan.ok) {
@@ -96,6 +109,7 @@ export async function loadFromFolder(fs: VaultFs, root: string): Promise<SkillLo
   const found = await mapLimit(
     scan.notes.filter(note => /(^|\/)SKILL\.md$/i.test(note.rel)),
     FOLDER_CONCURRENCY,
+    stale,
     async note => {
       const res = await readNote(fs, note.path)
       const parts = note.rel.split('/')
@@ -124,6 +138,8 @@ export class SkillStore {
   private listeners = new Set<() => void>()
   private token = 0
   private loadedRoot: null | string = null
+  /** The tail of the backend loads, which run one at a time so reloads never add to the calls in flight. */
+  private backend: Promise<unknown> = Promise.resolve()
 
   constructor(
     private fs: VaultFs,
@@ -144,6 +160,15 @@ export class SkillStore {
     this.listeners.forEach(listener => listener())
   }
 
+  /** Read from Hermes once any earlier load has let go; a load superseded while waiting reads nothing. */
+  private fromBackend(catalog: SkillCatalog, stale: Stale): Promise<SkillLoad> {
+    const run = this.backend.then(() => (stale() ? { docs: [], failed: 0 } : loadFromHermes(catalog, stale)))
+
+    this.backend = run.catch(() => undefined)
+
+    return run
+  }
+
   /** Load unless the current folder is already loaded (or loading); `force` reads again. */
   async load(force = false): Promise<void> {
     const root = this.prefs.get().skillsRoot
@@ -155,6 +180,7 @@ export class SkillStore {
     // Skills of another folder must not linger under the new one; a reload keeps the old graph until it is done.
     const kept = root === this.loadedRoot ? this.state.skills : []
     const token = ++this.token
+    const stale = () => token !== this.token
 
     this.loadedRoot = root
     this.patch({ failed: 0, skills: kept, status: 'loading' })
@@ -164,16 +190,24 @@ export class SkillStore {
         throw new Error(SKILLS_UNAVAILABLE)
       }
 
-      const { docs, failed } = root ? await loadFromFolder(this.fs, root) : await loadFromHermes(this.catalog!)
+      const { docs, failed } = root
+        ? await loadFromFolder(this.fs, root, stale)
+        : await this.fromBackend(this.catalog!, stale)
 
-      if (token === this.token) {
+      if (!stale()) {
         this.patch({ failed, skills: indexSkills(docs), status: 'ready' })
       }
     } catch (error) {
-      if (token === this.token) {
+      if (!stale()) {
         const message = error instanceof Error ? error.message : String(error)
 
-        this.patch({ error: message === NO_ACCESS ? NO_ACCESS : message, failed: 0, skills: kept, status: 'error' })
+        // The backend's skills follow the active profile, which this store cannot see: after a failure the old graph
+        // may be another profile's, so drop it and let the next load try again. A granted folder's graph is its own.
+        if (!root) {
+          this.loadedRoot = null
+        }
+
+        this.patch({ error: message === NO_ACCESS ? NO_ACCESS : message, failed: 0, skills: root ? kept : [], status: 'error' })
       }
     }
   }

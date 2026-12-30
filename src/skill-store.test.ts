@@ -33,6 +33,24 @@ describe('loadFromHermes', () => {
     expect(catalog.detail).not.toHaveBeenCalledWith('old')
     expect(catalog.detail).not.toHaveBeenCalledWith('.archive/old')
   })
+
+  it('indexes a skill response, and never a memory one', async () => {
+    const rows = [{ category: 'r', name: 'a', path: '/h/r/a' }]
+    const answering = (kind: string): SkillCatalog => ({
+      detail: async () => ({ content: skill('a'), kind, ok: true }),
+      list: async () => rows
+    })
+
+    expect(await loadFromHermes(answering('memory'))).toEqual({ docs: [], failed: 1 })
+    expect((await loadFromHermes(answering('skill'))).docs).toHaveLength(1)
+  })
+
+  it('never requests a memory id', async () => {
+    const catalog = catalogOf({}, [{ category: '', name: 'memory:user:0', path: '' }])
+
+    expect(await loadFromHermes(catalog)).toEqual({ docs: [], failed: 1 })
+    expect(catalog.detail).not.toHaveBeenCalled()
+  })
 })
 
 describe('loadFromFolder', () => {
@@ -72,6 +90,105 @@ describe('SkillStore', () => {
 
     prefs.set({ skillsRoot: disk.root })
     await store.load()
+    expect(store.get().skills.map(item => item.id)).toEqual(['skill:c/z'])
+  })
+
+  /** A catalog whose detail calls wait to be answered; each answer is tagged with the list call it belongs to. */
+  const deferredCatalog = (count: number) => {
+    const waiting: (() => void)[] = []
+    const seen = { calls: 0, lists: 0, peak: 0 }
+    const catalog: SkillCatalog = {
+      detail: id =>
+        new Promise(resolve => {
+          const pass = seen.lists
+
+          seen.calls++
+          waiting.push(() => resolve({ content: `---\nname: ${id.split('/')[1]}\ndescription: pass ${pass}\n---\n`, ok: true }))
+          seen.peak = Math.max(seen.peak, waiting.length)
+        }),
+      list: async () => {
+        seen.lists++
+
+        return Array.from({ length: count }, (_, i) => ({ category: 'c', name: `s${i}`, path: `/h/c/s${i}` }))
+      }
+    }
+    const tick = () => new Promise(resolve => setTimeout(resolve, 0))
+    const drain = async () => {
+      for (await tick(); waiting.length; await tick()) {
+        waiting.shift()!()
+      }
+    }
+
+    return { catalog, drain, seen, tick }
+  }
+
+  it('supersedes a running load on reload: two in flight, one full pass, only the last publishes', async () => {
+    const { catalog, drain, seen, tick } = deferredCatalog(172)
+    const store = new SkillStore(new FakeDisk('C:\\skills').bridge, prefsOf(), catalog)
+    const published: string[] = []
+
+    store.subscribe(() => void (store.get().status === 'ready' && published.push(store.get().skills[0]!.description)))
+
+    const first = store.load()
+
+    await tick()
+
+    const loads = [first, store.load(true), store.load(true)]
+
+    await drain()
+    await Promise.all(loads)
+
+    expect(seen.peak).toBe(2)
+    expect(seen.calls).toBe(2 + 172)
+    expect(seen.lists).toBe(2)
+    expect(published).toEqual(['pass 2'])
+    expect(store.get().skills).toHaveLength(172)
+  })
+
+  it('stops the backend queue when a skills folder replaces it', async () => {
+    const { catalog, drain, seen, tick } = deferredCatalog(10)
+    const disk = new FakeDisk('C:\\skills', { 'c/z/SKILL.md': skill('z') })
+    const prefs = prefsOf()
+    const store = new SkillStore(disk.bridge, prefs, catalog)
+    const first = store.load()
+
+    await tick()
+    prefs.set({ skillsRoot: disk.root })
+    await store.load()
+    await drain()
+    await first
+
+    expect(seen.calls).toBe(2)
+    expect(store.get().skills.map(item => item.id)).toEqual(['skill:c/z'])
+  })
+
+  it('drops the backend graph when a reload fails, and tries again on the next load', async () => {
+    const catalog = catalogOf({ 'r/a': skill('a') }, [{ category: 'r', name: 'a', path: '/h/r/a' }])
+    const store = new SkillStore(new FakeDisk('C:\\skills').bridge, prefsOf(), catalog)
+
+    await store.load()
+    catalog.list.mockRejectedValueOnce(new Error('offline'))
+    await store.load(true)
+    expect(store.get()).toMatchObject({ error: 'offline', skills: [], status: 'error' })
+
+    await store.load()
+    expect(catalog.list).toHaveBeenCalledTimes(3)
+    expect(store.get()).toMatchObject({ status: 'ready' })
+    expect(store.get().skills).toHaveLength(1)
+  })
+
+  it('keeps a granted folder graph when access to that folder is lost', async () => {
+    const disk = new FakeDisk('C:\\skills', { 'c/z/SKILL.md': skill('z') })
+    const prefs = prefsOf()
+    const bridge = { ...disk.bridge }
+    const store = new SkillStore(bridge, prefs, null)
+
+    prefs.set({ skillsRoot: disk.root })
+    await store.load()
+    bridge.readDir = async () => ({ entries: [], error: NO_ACCESS })
+    await store.load(true)
+
+    expect(store.get()).toMatchObject({ error: NO_ACCESS, status: 'error' })
     expect(store.get().skills.map(item => item.id)).toEqual(['skill:c/z'])
   })
 

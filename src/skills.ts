@@ -115,12 +115,20 @@ function stringList(raw: unknown): string[] {
 
 const scalar = (raw: unknown): string => (typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '')
 
-/** A drive-letter path ending `.md`. Spaces are legal in note names, so a match stops at quotes, `:` or the line. */
-const WINDOWS_MD = /(?<![A-Za-z])[A-Za-z]:[\\/]+[^\r\n"'`<>|*?:]*?\.md(?![\w-])/gi
+/**
+ * A drive-letter path ending `.md`. Spaces and apostrophes are legal in note names, so a match stops at double quotes,
+ * backticks, `:` or the line. Not matched: a drive segment inside a URL, and `.md` that goes on (`.md.bak`). A folder
+ * named like `B.md` is passed through to the note under it.
+ */
+const WINDOWS_MD =
+  /(?<![A-Za-z])[A-Za-z]:(?<!:\/\/[^\s"`<>]*[A-Za-z]:)[\\/]+(?:(?!\.md(?:\.\w+|[\w-]+)(?![\w.\\/-]))[^\r\n"`<>|*?:])*?\.md(?![\w-]|\.\w|[\\/]+[^\r\n"`<>|*?:]*?\.md(?![\w-]))/gi
 
 /** Absolute Windows `.md` paths, forward-slashed and de-duplicated. Code is scanned too: paths usually sit in it. */
 export function extractMdPaths(text: string): string[] {
-  return [...new Set([...text.matchAll(WINDOWS_MD)].map(match => normalizeSlashes(match[0]).replace(/\/{2,}/g, '/')))]
+  // In a single-quoted path, an apostrophe that does not sit inside a word closed the quote before this `.md`.
+  const found = [...text.matchAll(WINDOWS_MD)].filter(match => text[match.index - 1] !== "'" || !/'(?!\w)/.test(match[0]))
+
+  return [...new Set(found.map(match => normalizeSlashes(match[0]).replace(/\/{2,}/g, '/')))]
 }
 
 export function parseSkill(doc: SkillDoc): SkillIndex {
