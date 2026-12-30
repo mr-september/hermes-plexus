@@ -122,7 +122,7 @@ describe('SkillStore', () => {
     return { catalog, drain, seen, tick }
   }
 
-  it('supersedes a running load on reload: two in flight, one full pass, only the last publishes', async () => {
+  it('supersedes a running load on reload: two per live load, one full pass, only the last publishes', async () => {
     const { catalog, drain, seen, tick } = deferredCatalog(172)
     const store = new SkillStore(new FakeDisk('C:\\skills').bridge, prefsOf(), catalog)
     const published: string[] = []
@@ -138,10 +138,10 @@ describe('SkillStore', () => {
     await drain()
     await Promise.all(loads)
 
-    expect(seen.peak).toBe(2)
+    // The first load's two calls cannot be recalled; the live one adds its own two.
+    expect(seen.peak).toBe(4)
     expect(seen.calls).toBe(2 + 172)
-    expect(seen.lists).toBe(2)
-    expect(published).toEqual(['pass 2'])
+    expect(published).toEqual(['pass 3'])
     expect(store.get().skills).toHaveLength(172)
   })
 
@@ -160,6 +160,50 @@ describe('SkillStore', () => {
 
     expect(seen.calls).toBe(2)
     expect(store.get().skills.map(item => item.id)).toEqual(['skill:c/z'])
+  })
+
+  it('sends nothing more after cancel, and reads again on the next load', async () => {
+    const { catalog, drain, seen, tick } = deferredCatalog(10)
+    const store = new SkillStore(new FakeDisk('C:\\skills').bridge, prefsOf(), catalog)
+    const first = store.load()
+
+    await tick()
+    store.cancel()
+    await drain()
+    await first
+
+    expect(seen.calls).toBe(2)
+    expect(store.get()).toMatchObject({ skills: [], status: 'idle' })
+
+    const second = store.load()
+
+    await drain()
+    await second
+    expect(seen.calls).toBe(12)
+    expect(store.get().skills).toHaveLength(10)
+
+    // A finished load is kept: cancelling costs no re-read.
+    store.cancel()
+    await store.load()
+    expect(seen.calls).toBe(12)
+    expect(store.get().status).toBe('ready')
+  })
+
+  it('publishes a reload while a call of the load it replaced is still hung', async () => {
+    let hang = true
+    const catalog: SkillCatalog = {
+      detail: () => (hang ? new Promise(() => undefined) : Promise.resolve({ content: skill('a'), ok: true })),
+      list: async () => [{ category: 'r', name: 'a', path: '/h/r/a' }]
+    }
+    const store = new SkillStore(new FakeDisk('C:\\skills').bridge, prefsOf(), catalog)
+
+    void store.load()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    hang = false
+    await store.load(true)
+
+    expect(store.get()).toMatchObject({ status: 'ready' })
+    expect(store.get().skills).toHaveLength(1)
   })
 
   it('drops the backend graph when a reload fails, and tries again on the next load', async () => {

@@ -3665,10 +3665,37 @@ function stringList(raw) {
   return items.filter((item) => typeof item === "string" || typeof item === "number").map((item) => String(item).trim().replace(/^["']|["']$/g, "")).filter(Boolean);
 }
 var scalar = (raw) => typeof raw === "string" || typeof raw === "number" ? String(raw).trim() : "";
-var WINDOWS_MD = /(?<![A-Za-z])[A-Za-z]:(?<!:\/\/[^\s"`<>]*[A-Za-z]:)[\\/]+(?:(?!\.md(?:\.\w+|[\w-]+)(?![\w.\\/-]))[^\r\n"`<>|*?:])*?\.md(?![\w-]|\.\w|[\\/]+[^\r\n"`<>|*?:]*?\.md(?![\w-]))/gi;
+var DRIVE = /(?<![A-Za-z])[A-Za-z]:(?=[\\/])/g;
+var PATH_REST = /[^\r\n"`<>|*?:]*/y;
+var LONGER_EXTENSION = /^\.md(?:\.\w+|[\w-]+)(?![\w.\\/-])/i;
+var PATH_GOES_ON = /^\.md(?:[\w-]|\.\w|[\\/]+.*?\.md(?![\w-]))/i;
+function cutAtNote(candidate) {
+  for (const { index: index2 } of candidate.matchAll(/\.md/gi)) {
+    const tail = candidate.slice(index2);
+    if (LONGER_EXTENSION.test(tail)) {
+      return null;
+    }
+    if (!PATH_GOES_ON.test(tail)) {
+      return candidate.slice(0, index2 + 3);
+    }
+  }
+  return null;
+}
+function inWebUrl(before) {
+  const run = before.split(/[\s"`<>]/).pop();
+  const at = run.indexOf("://");
+  return at >= 0 && !/(?<![a-z0-9+.-])file$/i.test(run.slice(0, at));
+}
 function extractMdPaths(text) {
-  const found = [...text.matchAll(WINDOWS_MD)].filter((match) => text[match.index - 1] !== "'" || !/'(?!\w)/.test(match[0]));
-  return [...new Set(found.map((match) => normalizeSlashes(match[0]).replace(/\/{2,}/g, "/")))];
+  const found = [];
+  for (const { 0: drive, index: index2 } of text.matchAll(DRIVE)) {
+    PATH_REST.lastIndex = index2 + drive.length;
+    const path = cutAtNote(drive + PATH_REST.exec(text)[0]);
+    if (path && !(text[index2 - 1] === "'" && /'(?!\w)/.test(path)) && !inWebUrl(text.slice(0, index2))) {
+      found.push(normalizeSlashes(path).replace(/\/{2,}/g, "/"));
+    }
+  }
+  return [...new Set(found)];
 }
 function parseSkill(doc2) {
   const { body, fields } = parseSkillFrontmatter(doc2.text);
@@ -3880,8 +3907,6 @@ var SkillStore = class {
   listeners = /* @__PURE__ */ new Set();
   token = 0;
   loadedRoot = null;
-  /** The tail of the backend loads, which run one at a time so reloads never add to the calls in flight. */
-  backend = Promise.resolve();
   subscribe = (listener) => {
     this.listeners.add(listener);
     return () => void this.listeners.delete(listener);
@@ -3891,13 +3916,22 @@ var SkillStore = class {
     this.state = next;
     this.listeners.forEach((listener) => listener());
   }
-  /** Read from Hermes once any earlier load has let go; a load superseded while waiting reads nothing. */
-  fromBackend(catalog, stale) {
-    const run = this.backend.then(() => stale() ? { docs: [], failed: 0 } : loadFromHermes(catalog, stale));
-    this.backend = run.catch(() => void 0);
-    return run;
+  /**
+   * Abandon a running load: it starts no further reads and publishes nothing, and the next load starts over. Calls
+   * already sent cannot be recalled. A finished load is left as it is.
+   */
+  cancel() {
+    if (this.state.status !== "loading") {
+      return;
+    }
+    this.token++;
+    this.loadedRoot = null;
+    this.patch(IDLE);
   }
-  /** Load unless the current folder is already loaded (or loading); `force` reads again. */
+  /**
+   * Load unless the current folder is already loaded (or loading); `force` reads again. A new load never waits for the
+   * one it replaces, so a call that hangs there cannot hold it up.
+   */
   async load(force = false) {
     const root = this.prefs.get().skillsRoot;
     if (!force && root === this.loadedRoot) {
@@ -3912,7 +3946,7 @@ var SkillStore = class {
       if (!root && !this.catalog) {
         throw new Error(SKILLS_UNAVAILABLE);
       }
-      const { docs, failed } = root ? await loadFromFolder(this.fs, root, stale) : await this.fromBackend(this.catalog, stale);
+      const { docs, failed } = root ? await loadFromFolder(this.fs, root, stale) : await loadFromHermes(this.catalog, stale);
       if (!stale()) {
         this.patch({ failed, skills: indexSkills(docs), status: "ready" });
       }
@@ -26575,10 +26609,13 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
   const skillState = useSyncExternalStore2(skills?.subscribe ?? noSubscription, skills?.get ?? noSkills);
   const view = skills ? prefs.view : "notes";
   useEffect6(() => {
-    if (view !== "notes") {
+    if (view === "notes") {
+      skills?.cancel();
+    } else {
       void skills?.load();
     }
   }, [prefs.skillsRoot, skills, view]);
+  useEffect6(() => () => skills?.cancel(), [skills]);
   useEffect6(() => {
     const onFocus = () => void store.scan(store.get().notes.length < FULL_RESCAN_LIMIT ? "full" : "dirs");
     window.addEventListener("focus", onFocus);
@@ -26610,6 +26647,7 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
     }),
     [active, activeShown, hiddenInGraph, local, prefs.showOrphans, prefs.showSkillOrphans, viewGraph]
   );
+  const selected = useMemo5(() => shown.nodes.some((node) => node.id === active) ? active : null, [active, shown]);
   const legendFolders = useMemo5(() => [...new Set(viewGraph.nodes.map((node) => node.folder))].sort(), [viewGraph]);
   const orphanPref = view === "skills" ? "showSkillOrphans" : "showOrphans";
   const viewPositions = useMemo5(
@@ -26820,7 +26858,7 @@ function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store }) {
                   positions: viewPositions,
                   positionsMode: view === "notes" ? vault.positionsMode : void 0,
                   search,
-                  selected: activeShown ? active : null,
+                  selected,
                   tierEdges: !local,
                   touched: state.touched
                 },

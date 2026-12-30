@@ -310,6 +310,40 @@ describe('VaultWorkspace skills views', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Both' }))
     await screen.findByText('1 skills · 2 notes · 2 links · 1 unresolved')
     expect(selections.at(-1)).toBe('Alpha.md')
+
+    // Its folder (the root) hidden from the combined view: the note stays open, the graph stops focusing it.
+    store.hideInGraph('')
+    await screen.findByText('1 skills · 1 notes · 0 links · 1 unresolved')
+    expect(selections.at(-1)).toBeNull()
+    expect(store.get().active).toBe('Alpha.md')
+  })
+
+  it.each(['switching to notes', 'closing the tab'])('stops reading skills after %s', async leave => {
+    const waiting: (() => void)[] = []
+    const detail = vi.fn(
+      () => new Promise<{ ok: boolean }>(resolve => void waiting.push(() => resolve({ ok: false })))
+    )
+    const skills = new SkillStore(disk.bridge, prefs, {
+      detail,
+      list: async () => Array.from({ length: 6 }, (_, i) => ({ category: 'c', name: `s${i}`, path: '' }))
+    })
+
+    prefs.set({ view: 'skills' })
+    const { unmount } = render(<VaultWorkspace fs={disk.bridge} prefs={prefs} skills={skills} store={store} />)
+
+    await waitFor(() => expect(detail).toHaveBeenCalledTimes(2))
+
+    if (leave === 'closing the tab') {
+      unmount()
+    } else {
+      fireEvent.click(await screen.findByRole('radio', { name: 'Notes' }))
+    }
+
+    waiting.forEach(answer => answer())
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(detail).toHaveBeenCalledTimes(2)
+    expect(skills.get().status).toBe('idle')
   })
 
   it('says why skills are missing and keeps the view switch reachable', async () => {

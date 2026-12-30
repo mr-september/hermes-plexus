@@ -98,8 +98,15 @@ describe('vault path references', () => {
   })
 
   it('ignores a drive segment inside a URL, but not a path after one', () => {
-    expect(extractMdPaths('https://host/C:/V/A.md and file:///C:/V/B.md')).toEqual([])
+    expect(extractMdPaths('https://host/C:/V/A.md and https://h/?at=file:///C:/V/B.md')).toEqual([])
     expect(extractMdPaths('https://host/x C:/V/A.md, {"url":"https://host","path":"C:/V/B.md"}')).toEqual([
+      'C:/V/A.md',
+      'C:/V/B.md'
+    ])
+  })
+
+  it('takes the drive path out of a file URL', () => {
+    expect(extractMdPaths('[a](file:///C:/V/A.md) <FILE://localhost/C:/V/B.md> https://host/C:/V/C.md')).toEqual([
       'C:/V/A.md',
       'C:/V/B.md'
     ])
@@ -107,6 +114,7 @@ describe('vault path references', () => {
 
   it('does not cut a longer file name down to .md, and keeps a sentence period out', () => {
     expect(extractMdPaths('C:/V/A.md.bak')).toEqual([])
+    expect(extractMdPaths('C:/V/A.md.bak then D:/V/B.md')).toEqual(['D:/V/B.md'])
     expect(extractMdPaths('C:/V/A.md.bak then B.md, C:/V/C.mdx then D.md')).toEqual([])
     expect(extractMdPaths('Read C:/V/A.md. Then C:/V/B.md.v2.md')).toEqual(['C:/V/A.md', 'C:/V/B.md.v2.md'])
   })

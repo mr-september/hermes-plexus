@@ -57,10 +57,15 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
   const view: GraphViewMode = skills ? prefs.view : 'notes'
 
   useEffect(() => {
-    if (view !== 'notes') {
+    if (view === 'notes') {
+      skills?.cancel()
+    } else {
       void skills?.load()
     }
   }, [prefs.skillsRoot, skills, view])
+
+  // Closing the tab stops a load nobody is waiting for.
+  useEffect(() => () => skills?.cancel(), [skills])
 
   // Rescan after the window regains focus (edits made elsewhere): cheap at vault scale.
   useEffect(() => {
@@ -108,6 +113,9 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
       }),
     [active, activeShown, hiddenInGraph, local, prefs.showOrphans, prefs.showSkillOrphans, viewGraph]
   )
+
+  // Focus only what is drawn: an open note that is hidden or filtered out would otherwise dim the whole graph.
+  const selected = useMemo(() => (shown.nodes.some(node => node.id === active) ? active : null), [active, shown])
 
   const legendFolders = useMemo(() => [...new Set(viewGraph.nodes.map(node => node.folder))].sort(), [viewGraph])
 
@@ -398,7 +406,7 @@ export function VaultWorkspace({ copyText, fs, prefs: prefsStore, skills, store 
                 positions={viewPositions}
                 positionsMode={view === 'notes' ? vault.positionsMode : undefined}
                 search={search}
-                selected={activeShown ? active : null}
+                selected={selected}
                 tierEdges={!local}
                 touched={state.touched}
               />

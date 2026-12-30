@@ -138,8 +138,6 @@ export class SkillStore {
   private listeners = new Set<() => void>()
   private token = 0
   private loadedRoot: null | string = null
-  /** The tail of the backend loads, which run one at a time so reloads never add to the calls in flight. */
-  private backend: Promise<unknown> = Promise.resolve()
 
   constructor(
     private fs: VaultFs,
@@ -160,16 +158,24 @@ export class SkillStore {
     this.listeners.forEach(listener => listener())
   }
 
-  /** Read from Hermes once any earlier load has let go; a load superseded while waiting reads nothing. */
-  private fromBackend(catalog: SkillCatalog, stale: Stale): Promise<SkillLoad> {
-    const run = this.backend.then(() => (stale() ? { docs: [], failed: 0 } : loadFromHermes(catalog, stale)))
+  /**
+   * Abandon a running load: it starts no further reads and publishes nothing, and the next load starts over. Calls
+   * already sent cannot be recalled. A finished load is left as it is.
+   */
+  cancel(): void {
+    if (this.state.status !== 'loading') {
+      return
+    }
 
-    this.backend = run.catch(() => undefined)
-
-    return run
+    this.token++
+    this.loadedRoot = null
+    this.patch(IDLE)
   }
 
-  /** Load unless the current folder is already loaded (or loading); `force` reads again. */
+  /**
+   * Load unless the current folder is already loaded (or loading); `force` reads again. A new load never waits for the
+   * one it replaces, so a call that hangs there cannot hold it up.
+   */
   async load(force = false): Promise<void> {
     const root = this.prefs.get().skillsRoot
 
@@ -192,7 +198,7 @@ export class SkillStore {
 
       const { docs, failed } = root
         ? await loadFromFolder(this.fs, root, stale)
-        : await this.fromBackend(this.catalog!, stale)
+        : await loadFromHermes(this.catalog!, stale)
 
       if (!stale()) {
         this.patch({ failed, skills: indexSkills(docs), status: 'ready' })

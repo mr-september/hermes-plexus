@@ -115,20 +115,56 @@ function stringList(raw: unknown): string[] {
 
 const scalar = (raw: unknown): string => (typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '')
 
-/**
- * A drive-letter path ending `.md`. Spaces and apostrophes are legal in note names, so a match stops at double quotes,
- * backticks, `:` or the line. Not matched: a drive segment inside a URL, and `.md` that goes on (`.md.bak`). A folder
- * named like `B.md` is passed through to the note under it.
- */
-const WINDOWS_MD =
-  /(?<![A-Za-z])[A-Za-z]:(?<!:\/\/[^\s"`<>]*[A-Za-z]:)[\\/]+(?:(?!\.md(?:\.\w+|[\w-]+)(?![\w.\\/-]))[^\r\n"`<>|*?:])*?\.md(?![\w-]|\.\w|[\\/]+[^\r\n"`<>|*?:]*?\.md(?![\w-]))/gi
+/** A drive letter and the separator after it. */
+const DRIVE = /(?<![A-Za-z])[A-Za-z]:(?=[\\/])/g
+/** What can follow the drive in one path: spaces and apostrophes are legal in note names. */
+const PATH_REST = /[^\r\n"`<>|*?:]*/y
+/** `.md` that turns out to be part of a longer extension (`.md.bak`, `.mdx`). */
+const LONGER_EXTENSION = /^\.md(?:\.\w+|[\w-]+)(?![\w.\\/-])/i
+/** `.md` that the name runs on past, or a folder named like `B.md` with a note further down. */
+const PATH_GOES_ON = /^\.md(?:[\w-]|\.\w|[\\/]+.*?\.md(?![\w-]))/i
+
+/** The `.md` path at the start of `candidate`, or null when it is not a note's. */
+function cutAtNote(candidate: string): null | string {
+  for (const { index } of candidate.matchAll(/\.md/gi)) {
+    const tail = candidate.slice(index)
+
+    if (LONGER_EXTENSION.test(tail)) {
+      return null
+    }
+
+    if (!PATH_GOES_ON.test(tail)) {
+      return candidate.slice(0, index + 3)
+    }
+  }
+
+  return null
+}
+
+/** Whether the unbroken text before a drive letter makes it part of a URL. A `file:` URL names a real file. */
+function inWebUrl(before: string): boolean {
+  const run = before.split(/[\s"`<>]/).pop()!
+  const at = run.indexOf('://')
+
+  return at >= 0 && !/(?<![a-z0-9+.-])file$/i.test(run.slice(0, at))
+}
 
 /** Absolute Windows `.md` paths, forward-slashed and de-duplicated. Code is scanned too: paths usually sit in it. */
 export function extractMdPaths(text: string): string[] {
-  // In a single-quoted path, an apostrophe that does not sit inside a word closed the quote before this `.md`.
-  const found = [...text.matchAll(WINDOWS_MD)].filter(match => text[match.index - 1] !== "'" || !/'(?!\w)/.test(match[0]))
+  const found: string[] = []
 
-  return [...new Set(found.map(match => normalizeSlashes(match[0]).replace(/\/{2,}/g, '/')))]
+  for (const { 0: drive, index } of text.matchAll(DRIVE)) {
+    PATH_REST.lastIndex = index + drive.length
+
+    const path = cutAtNote(drive + PATH_REST.exec(text)![0])
+
+    // In a single-quoted path, an apostrophe that does not sit inside a word closed the quote before this `.md`.
+    if (path && !(text[index - 1] === "'" && /'(?!\w)/.test(path)) && !inWebUrl(text.slice(0, index))) {
+      found.push(normalizeSlashes(path).replace(/\/{2,}/g, '/'))
+    }
+  }
+
+  return [...new Set(found)]
 }
 
 export function parseSkill(doc: SkillDoc): SkillIndex {
